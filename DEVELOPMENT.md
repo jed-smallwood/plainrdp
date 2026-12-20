@@ -13,8 +13,18 @@ make icon SRC=img.png  # regenerate the icon set from a square image
 | ------------------- | ---------------------------------------------------- |
 | `src/profile.rs`    | Connection model, `.rdp` reading/writing, storage    |
 | `src/freerdp.rs`    | Picking a client, building arguments, exit codes     |
-| `src/credentials.rs`| Keyring access                                       |
-| `src/window.rs`     | Main window (sidebar, connection page), connecting   |
+| `src/credentials.rs`| Keyring access, desktop logins                       |
+| `src/managers.rs`   | 1Password (`op`) and Proton Pass (`pass-cli`) items  |
+| `src/window/mod.rs` | Main window (sidebar, connection page), connecting   |
+| `src/window/tabs.rs`| Session tabs, windows of their own, cert/sign-in,    |
+|                     | typing desktop logins                                |
+| `src/window/overview.rs` | The Overview: a grid of live session pictures   |
+| `src/rdp/session.rs`| An embedded session: helper process, input, frames   |
+| `src/rdp/helper.rs` | The `--session` helper process that runs libfreerdp  |
+| `src/rdp/view.rs`   | The widget a session's desktop is drawn in           |
+| `src/rdp/ipc.rs`    | Messages between the app and a helper                |
+| `src/rdp/picture.rs`| Clipboard pictures (DIB ⇄ PNG)                       |
+| `native/session.c`  | The libfreerdp client the helper runs                |
 | `src/avatar.rs`     | Avatars, status dots, loading `src/style.css`        |
 | `src/editor.rs`     | The connection editor                                |
 | `src/prompt.rs`     | The sign-in prompt                                   |
@@ -26,7 +36,19 @@ and `XDG_CONFIG_HOME` at a scratch folder to use test connections.
 
 - `PLAINRDP_SELECT=<name>` shows that connection's page on launch.
 - `PLAINRDP_EDIT=<name>` opens its editor on launch.
+- `PLAINRDP_CONNECT=<name>` connects to it on launch; with
+  `PLAINRDP_TEST_PASSWORD=<password>` it uses that password instead of the
+  keyring's.
 - `PLAINRDP_SNAPSHOT_DIR=<dir>` writes the window to `<dir>/N.png` every 2 s.
+
+A local server to connect to: FreeRDP's shadow server of an Xvfb display,
+`Xvfb :55 & DISPLAY=:55 freerdp-shadow-cli /port:33899 -auth` (from the
+`xvfb` and `freerdp3-shadow-x11` packages).
+
+Each embedded session runs libfreerdp in a child process (`plainrdp
+--session`), so a crash in one ends only that session. The two talk in JSON
+lines over the child's stdin and stdout (`src/rdp/ipc.rs`), and the child puts
+the desktop in shared memory for the app to draw.
 
 ## Branches and pull requests
 

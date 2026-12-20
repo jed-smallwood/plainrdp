@@ -53,8 +53,7 @@ pub enum CertPolicy {
     Ignore,
 }
 
-/// The avatar colours offered in the editor, as sRGB: the same names and
-/// colours as PlainRDP for Mac, so a connection looks alike on both.
+/// The avatar colours offered in the editor, as sRGB.
 pub const PALETTE: &[(&str, (f64, f64, f64))] = &[
     ("blue", (0.20, 0.47, 0.96)),
     ("purple", (0.56, 0.33, 0.86)),
@@ -66,9 +65,48 @@ pub const PALETTE: &[(&str, (f64, f64, f64))] = &[
     ("graphite", (0.45, 0.47, 0.50)),
 ];
 
+/// Where the login typed into the remote desktop's own login screen (such
+/// as GNOME's) comes from. PlainRDP types it when asked; it isn't part of
+/// the RDP sign-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DesktopLogin {
+    #[default]
+    None,
+    /// `desktop_user` here; password in the keyring.
+    Own,
+    /// A password manager item (`op://…` or `pass://…`).
+    Manager(String),
+}
+
+impl DesktopLogin {
+    /// From the `.rdp` value: `own`, or a password manager reference.
+    fn parse(value: &str) -> Self {
+        if value == "own" {
+            DesktopLogin::Own
+        } else if crate::managers::Manager::of(value).is_some() {
+            DesktopLogin::Manager(value.to_string())
+        } else {
+            DesktopLogin::None
+        }
+    }
+
+    fn to_value(&self) -> Option<String> {
+        match self {
+            DesktopLogin::None => None,
+            DesktopLogin::Own => Some("own".into()),
+            DesktopLogin::Manager(reference) => Some(reference.clone()),
+        }
+    }
+}
+
 const KEY_ID: &str = "x-plainrdp id";
 const KEY_COLOR: &str = "x-plainrdp color";
 const KEY_AVATAR: &str = "x-plainrdp avatar";
+const KEY_SEPARATE: &str = "x-plainrdp separate window";
+const KEY_PASSWORD_REF: &str = "x-plainrdp password ref";
+const KEY_DESKTOP_LOGIN: &str = "x-plainrdp desktop login";
+const KEY_DESKTOP_USER: &str = "x-plainrdp desktop user";
+const KEY_DESKTOP_PASSWORD_ONLY: &str = "x-plainrdp desktop password only";
 const KEY_CERTS: &str = "x-plainrdp certificates";
 const KEY_EXTRA: &str = "x-plainrdp extra args";
 const KEY_CLIENT: &str = "x-plainrdp client";
@@ -78,7 +116,7 @@ const LEGACY_KEY_PREFIXES: &[&str] = &["x-easyrdp ", "x-frontdesk ", "x-rdplaunc
 
 #[derive(Clone, Debug)]
 pub struct Profile {
-    /// Stable id, shared with PlainRDP for Mac; picks the default colour.
+    /// Stable id; picks the default colour.
     pub id: String,
     pub name: String,
     /// `host` or `host:port`.
@@ -111,6 +149,19 @@ pub struct Profile {
     pub color: String,
     /// File name of the avatar picture in `avatars_dir()`, or empty.
     pub avatar: String,
+    /// Run the session in FreeRDP's own window instead of a tab.
+    pub separate_window: bool,
+
+    /// A password manager item (`op://Vault/Item` for 1Password,
+    /// `pass://Vault/Item` for Proton Pass) for the sign-in's username and
+    /// password, used instead of the keyring when set.
+    pub password_ref: String,
+    /// The login to type into the remote desktop's own login screen.
+    pub desktop_login: DesktopLogin,
+    /// Username for that login.
+    pub desktop_user: String,
+    /// Type only the password: for login screens that list users.
+    pub desktop_password_only: bool,
 
     /// File this profile was loaded from; `None` for unsaved connections.
     pub path: Option<PathBuf>,
@@ -144,6 +195,11 @@ impl Default for Profile {
             client: Client::Auto,
             color: String::new(),
             avatar: String::new(),
+            separate_window: false,
+            password_ref: String::new(),
+            desktop_login: DesktopLogin::None,
+            desktop_user: String::new(),
+            desktop_password_only: false,
             path: None,
             other: Vec::new(),
         }
@@ -169,14 +225,19 @@ impl Profile {
     }
 
     /// The palette entry for the avatar: the chosen colour, or one picked
-    /// from the id (the name for a connection that has none yet), the same
-    /// way PlainRDP for Mac picks it.
+    /// from the id (the name for a connection that has none yet).
     pub fn palette_entry(&self) -> &'static (&'static str, (f64, f64, f64)) {
         PALETTE.iter().find(|(n, _)| *n == self.color).unwrap_or_else(|| {
             let seed = if self.id.is_empty() { &self.name } else { &self.id };
             let hash = seed.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
             &PALETTE[hash as usize % PALETTE.len()]
         })
+    }
+
+    /// Whether the session opens in a tab (PlainRDP draws it) rather than
+    /// in FreeRDP's own window. Spanning all monitors needs FreeRDP's.
+    pub fn opens_in_tab(&self) -> bool {
+        !self.separate_window && self.screen != ScreenMode::AllMonitors
     }
 
     /// Path of the avatar picture, if there is one.
@@ -233,6 +294,11 @@ impl Profile {
                 KEY_ID => p.id = value.trim().to_string(),
                 KEY_COLOR => p.color = value.trim().to_string(),
                 KEY_AVATAR => p.avatar = value.trim().to_string(),
+                KEY_SEPARATE => p.separate_window = int() != 0,
+                KEY_PASSWORD_REF => p.password_ref = value.trim().to_string(),
+                KEY_DESKTOP_LOGIN => p.desktop_login = DesktopLogin::parse(value.trim()),
+                KEY_DESKTOP_USER => p.desktop_user = value.trim().to_string(),
+                KEY_DESKTOP_PASSWORD_ONLY => p.desktop_password_only = int() != 0,
                 "full address" => p.host = value.trim().to_string(),
                 "username" => p.username = value.to_string(),
                 "domain" => p.domain = value.to_string(),
@@ -382,6 +448,21 @@ impl Profile {
         if !self.avatar.is_empty() {
             put(KEY_AVATAR, "s", &self.avatar);
         }
+        if self.separate_window {
+            put(KEY_SEPARATE, "i", "1");
+        }
+        if !self.password_ref.is_empty() {
+            put(KEY_PASSWORD_REF, "s", &self.password_ref);
+        }
+        if let Some(value) = self.desktop_login.to_value() {
+            put(KEY_DESKTOP_LOGIN, "s", &value);
+        }
+        if !self.desktop_user.is_empty() {
+            put(KEY_DESKTOP_USER, "s", &self.desktop_user);
+        }
+        if self.desktop_password_only {
+            put(KEY_DESKTOP_PASSWORD_ONLY, "i", "1");
+        }
         match self.client {
             Client::Auto => {}
             Client::Sdl => put(KEY_CLIENT, "s", "sdl"),
@@ -430,12 +511,17 @@ pub fn new_id() -> String {
 // ---------------------------------------------------------------------------
 // Storage
 
+/// PlainRDP's own folder in the user's data folder.
+pub fn data_dir() -> PathBuf {
+    gtk::glib::user_data_dir().join("plainrdp")
+}
+
 pub fn connections_dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("plainrdp").join("connections")
+    data_dir().join("connections")
 }
 
 pub fn avatars_dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("plainrdp").join("avatars")
+    data_dir().join("avatars")
 }
 
 /// Copies a picture into the avatars folder as a 256-pixel square PNG,
@@ -539,6 +625,18 @@ pub fn import_file(path: &Path) -> io::Result<(Profile, Vec<&'static str>)> {
         profile.share_home = false;
         reset.push("home folder sharing");
     }
+    // A password manager reference would let the file's author pick which
+    // of your secrets is sent to the computer the file names.
+    if !profile.password_ref.trim().is_empty() {
+        profile.password_ref.clear();
+        reset.push("the password manager item");
+    }
+    if profile.desktop_login != DesktopLogin::None || !profile.desktop_user.is_empty() {
+        profile.desktop_login = DesktopLogin::None;
+        profile.desktop_user.clear();
+        profile.desktop_password_only = false;
+        reset.push("the desktop login");
+    }
     Ok((profile, reset))
 }
 
@@ -639,10 +737,19 @@ mod tests {
     }
 
     #[test]
+    fn opens_in_a_tab_unless_told_otherwise() {
+        let p = Profile::default();
+        assert!(p.opens_in_tab());
+        let separate = Profile { separate_window: true, ..Default::default() };
+        assert!(!separate.opens_in_tab());
+        assert!(Profile::parse(&separate.to_rdp()).separate_window);
+        assert!(!Profile { screen: ScreenMode::AllMonitors, ..Default::default() }.opens_in_tab());
+    }
+
+    #[test]
     fn picks_a_colour_like_the_mac_app() {
         let chosen = Profile { color: "pink".into(), ..Default::default() };
         assert_eq!(chosen.palette_entry().0, "pink");
-        // The Mac app hashes the id the same way.
         let p = Profile { id: "a".into(), ..Default::default() };
         assert_eq!(p.palette_entry().0, PALETTE[97 % PALETTE.len()].0);
     }
@@ -717,6 +824,24 @@ mod tests {
         assert_eq!(p.certificates, CertPolicy::TrustFirstUse);
         assert!(reset.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_desktop_logins() {
+        for login in [DesktopLogin::Own, DesktopLogin::Manager("op://Private/Desk".into()), DesktopLogin::Manager("pass://Personal/Desk".into())] {
+            let p = Profile {
+                password_ref: "pass://Personal/Dev01".into(),
+                desktop_login: login.clone(),
+                desktop_user: "jsmith".into(),
+                desktop_password_only: true,
+                ..Default::default()
+            };
+            let q = Profile::parse(&p.to_rdp());
+            assert_eq!(q.password_ref, p.password_ref);
+            assert_eq!((q.desktop_login, q.desktop_user.as_str(), q.desktop_password_only), (login, "jsmith", true));
+        }
+        assert_eq!(Profile::parse("x-plainrdp desktop login:s:bogus\n").desktop_login, DesktopLogin::None);
+        assert!(!Profile::default().to_rdp().contains("desktop"));
     }
 
     #[test]

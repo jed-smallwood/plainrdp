@@ -4,7 +4,7 @@
   color: white;
 }
 
-/* Status dots, as on the Mac: green open, red failed, grey ended. */
+/* Status dots: green open, red failed, grey ended. */
 .status-dot {
   border-radius: 9999px;
 }
@@ -39,8 +39,35 @@ button.swatch.chosen {
   box-shadow: inset 0 0 0 2px var(--accent-color);
 }
 
-/* The page that stands in for a session: centred, like the Mac's. */
+/* The page that stands in for a session: centred. */
 .session-title {
   font-size: 1.3em;
   font-weight: bold;
+}
+
+/* The Overview: a grid of session pictures, each with a coloured border. */
+.overview-thumb {
+  border: 2px solid;
+  border-radius: 8px;
+  background-color: black;
+}
+
+/* No picture: the avatar on a quiet background instead of black. */
+.overview-thumb.empty {
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.overview-name {
+  padding: 2px 0;
+}
+
+/* Over a background picture, names sit on a frosted strip. */
+.overview-name.frosted {
+  padding: 4px 8px;
+  border-radius: 7px;
+  background-color: color-mix(in srgb, var(--window-bg-color) 80%, transparent);
+}
+
+.overview-veil {
+  background-color: color-mix(in srgb, var(--window-bg-color) 50%, transparent);
 }

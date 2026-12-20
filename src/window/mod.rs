@@ -1,9 +1,10 @@
-//! The main window, laid out like PlainRDP for Mac: a sidebar of saved
-//! connections (avatars, names and status dots, or avatars only), and a
-//! page for the chosen connection that says what it's doing and offers the
-//! next step: Connect, Reconnect, Try Again, Show Log.
-//!
-//! Sessions themselves run in FreeRDP's own windows.
+//! The main window: a sidebar of saved
+//! connections (avatars, names and status dots, or avatars only), and a tab
+//! for every open session (see `tabs`). A connection without a tab has a
+//! page that says how it is and offers the next step.
+
+mod overview;
+mod tabs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -18,7 +19,9 @@ use crate::credentials;
 use crate::editor;
 use crate::freerdp::{self, Ending, Session};
 use crate::profile::{self, Profile};
+use crate::managers::Manager;
 use crate::prompt;
+use crate::rdp::session::Embedded;
 
 /// Width of the sidebar when it shows only avatars.
 const RAIL_WIDTH: f64 = 64.0;
@@ -45,9 +48,27 @@ pub struct Window {
     rebuilding: Cell<bool>,
     profiles: RefCell<Vec<Profile>>,
     sessions: RefCell<HashMap<String, Session>>,
-    /// How each saved connection's last session ended, until it's
-    /// dismissed or connected again.
+    /// How each connection's last session ended, until it's dismissed,
+    /// its tab closed, or it's connected again.
     endings: RefCell<HashMap<String, Ending>>,
+    /// "home" (a connection's page) or "tabs".
+    content: gtk::Stack,
+    tab_bar: adw::TabBar,
+    /// The main window's tabs.
+    tab_view: adw::TabView,
+    /// Every tab strip: the main window's and those of windows of their own.
+    views: RefCell<Vec<adw::TabView>>,
+    tabs: RefCell<HashMap<String, tabs::Tab>>,
+    next_tab_id: Cell<u64>,
+    /// Sessions drawn in their tabs, by key.
+    embedded: RefCell<HashMap<String, Rc<Embedded>>>,
+    /// The tab whose menu is open.
+    menu_page: RefCell<Option<adw::TabPage>>,
+    /// The session that last put something on the clipboard.
+    clip_owner: RefCell<Option<String>>,
+    overview: overview::Overview,
+    /// The Overview's tab: the first in the main window, pinned.
+    overview_page: adw::TabPage,
 }
 
 /// Identifies a session so a connection can't be opened twice at once.
@@ -88,8 +109,8 @@ impl Window {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("PlainRDP")
-            .default_width(960)
-            .default_height(640)
+            .default_width(1200)
+            .default_height(780)
             .width_request(360)
             .height_request(320)
             .build();
@@ -103,6 +124,8 @@ impl Window {
         menu.append_section(None, &first);
         let second = gio::Menu::new();
         second.append(Some("Show Only _Avatars"), Some("win.compact"));
+        second.append(Some("_Overview"), Some("win.overview"));
+        second.append(Some("Choose Overview _Background…"), Some("win.overview-background"));
         second.append(Some("_About PlainRDP"), Some("win.about"));
         menu.append_section(None, &second);
         let menu_button = gtk::MenuButton::builder()
@@ -194,11 +217,20 @@ impl Window {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&page)
             .build();
-        let content = adw::ToolbarView::new();
-        content.add_top_bar(&content_header);
-        content.set_content(Some(&page_scroll));
+        let (tab_area, tab_bar, tab_view) = tabs::tab_area();
+        let overview = overview::Overview::new();
+        let overview_page = tab_view.append_pinned(&overview.root);
+        overview_page.set_title("Overview");
+        overview_page.set_tooltip("Overview (Ctrl+Alt+Home)");
+        overview_page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
+        let content = gtk::Stack::builder().vexpand(true).build();
+        content.add_named(&page_scroll, Some("home"));
+        content.add_named(&tab_area, Some("tabs"));
+        let content_toolbar = adw::ToolbarView::new();
+        content_toolbar.add_top_bar(&content_header);
+        content_toolbar.set_content(Some(&content));
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&content));
+        toasts.set_child(Some(&content_toolbar));
 
         let split = adw::OverlaySplitView::builder()
             .sidebar(&sidebar)
@@ -234,21 +266,49 @@ impl Window {
             profiles: RefCell::new(Vec::new()),
             sessions: RefCell::new(HashMap::new()),
             endings: RefCell::new(HashMap::new()),
+            content,
+            tab_bar,
+            tab_view,
+            views: RefCell::new(Vec::new()),
+            tabs: RefCell::new(HashMap::new()),
+            next_tab_id: Cell::new(0),
+            embedded: RefCell::new(HashMap::new()),
+            menu_page: RefCell::new(None),
+            clip_owner: RefCell::new(None),
+            overview,
+            overview_page,
         });
+        this.setup_overview();
+        let main_view = this.tab_view.clone();
+        this.setup_view(&main_view);
+        this.setup_clipboard();
         this.setup_actions(app);
         this.setup_list();
         this.apply_sidebar_mode();
         this.reload();
 
-        // Closing the window leaves running sessions open; the app keeps
-        // going in the background until the last one ends.
+        // Closing the window asks before ending sessions in tabs. Sessions
+        // in FreeRDP's own windows go on, and the app with them, until the
+        // last one ends.
         let weak = Rc::downgrade(&this);
-        this.window.connect_close_request(move |window| match weak.upgrade() {
-            Some(this) if !this.sessions.borrow().is_empty() => {
+        this.window.connect_close_request(move |window| {
+            let Some(this) = weak.upgrade() else { return glib::Propagation::Proceed };
+            let live = this.embedded.borrow().len();
+            if live > 0 {
+                this.confirm_close(live);
+                return glib::Propagation::Stop;
+            }
+            for view in this.views.borrow().iter().filter(|v| *v != &this.tab_view) {
+                if let Some(w) = view.root().and_downcast::<gtk::Window>() {
+                    w.close();
+                }
+            }
+            if this.sessions.borrow().is_empty() {
+                glib::Propagation::Proceed
+            } else {
                 window.set_visible(false);
                 glib::Propagation::Stop
             }
-            _ => glib::Propagation::Proceed,
         });
         #[cfg(debug_assertions)]
         this.debug_hooks();
@@ -257,8 +317,9 @@ impl Window {
 
     /// Debug builds only, for checking the UI: `PLAINRDP_SELECT=<name>`
     /// shows a connection's page, `PLAINRDP_EDIT=<name>` opens its editor,
-    /// and `PLAINRDP_SNAPSHOT_DIR=<dir>` writes the window to `<dir>/N.png`
-    /// every 2 s.
+    /// `PLAINRDP_CONNECT=<name>` connects (with `PLAINRDP_TEST_PASSWORD` as
+    /// the password, if set), and `PLAINRDP_SNAPSHOT_DIR=<dir>` writes the
+    /// window to `<dir>/N.png` every 2 s.
     #[cfg(debug_assertions)]
     fn debug_hooks(self: &Rc<Self>) {
         let find = |var: &str| {
@@ -270,6 +331,15 @@ impl Window {
         }
         if let Some(p) = find("PLAINRDP_EDIT") {
             self.edit(p, false);
+        }
+        if let Some(p) = find("PLAINRDP_CONNECT") {
+            // After the window has its size, which the desktop follows.
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                if let Some(this) = weak.upgrade() {
+                    this.connect(p);
+                }
+            });
         }
         if let Some(dir) = std::env::var_os("PLAINRDP_SNAPSHOT_DIR") {
             snapshot_loop(self.window.clone(), PathBuf::from(dir), 1);
@@ -298,6 +368,9 @@ impl Window {
         add("import", |this| this.import());
         add("about", |this| this.about());
         add("compact", |this| this.toggle_compact());
+        add("overview", |this| this.show_overview());
+        add("overview-background", |this| this.choose_overview_background());
+        add("remove-overview-background", |this| this.remove_overview_background());
         add("toggle-sidebar", |this| this.split.set_show_sidebar(!this.split.shows_sidebar()));
         add("focus-quick", |this| {
             if this.compact.get() {
@@ -311,6 +384,8 @@ impl Window {
         app.set_accels_for_action("win.import", &["<Control>o"]);
         app.set_accels_for_action("win.focus-quick", &["<Control>l"]);
         app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
+        // The same keys work inside a session (see rdp::session::Shortcut).
+        app.set_accels_for_action("win.overview", &["<Control><Alt>Home"]);
         app.set_accels_for_action("window.close", &["<Control>w"]);
 
         let weak = Rc::downgrade(self);
@@ -333,7 +408,7 @@ impl Window {
             *this.selected.borrow_mut() = key;
             this.show_page();
         });
-        // Clicking (or Enter on) a connection connects, as on the Mac.
+        // Clicking (or Enter on) a connection connects.
         let weak = Rc::downgrade(self);
         self.list.connect_row_activated(move |_, row| {
             let Some(this) = weak.upgrade() else { return };
@@ -359,7 +434,8 @@ impl Window {
     }
 
     fn status_of(&self, key: &str) -> Option<Status> {
-        if self.sessions.borrow().contains_key(key) {
+        let starting = self.tabs.borrow().get(key).is_some_and(|t| t.starting);
+        if starting || self.sessions.borrow().contains_key(key) || self.embedded.borrow().contains_key(key) {
             return Some(Status::Open);
         }
         self.endings.borrow().get(key).map(|e| match e {
@@ -377,7 +453,8 @@ impl Window {
         for p in &profiles {
             self.list.append(&self.build_row(p));
         }
-        let selected = self.selected.borrow().clone().filter(|k| keys.contains(k));
+        // A Quick Connect has a tab but no row, and stays chosen.
+        let selected = self.selected.borrow().clone().filter(|k| keys.contains(k) || self.tabs.borrow().contains_key(k));
         if let Some(i) = selected.as_ref().and_then(|k| keys.iter().position(|x| x == k)) {
             self.list.select_row(self.list.row_at_index(i as i32).as_ref());
         }
@@ -385,6 +462,7 @@ impl Window {
         *self.selected.borrow_mut() = selected;
         self.hint.set_visible(profiles.is_empty() && !self.compact.get());
         self.rebuilding.set(false);
+        self.rebuild_overview();
         self.show_page();
     }
 
@@ -539,62 +617,119 @@ impl Window {
 
     // -- The page -------------------------------------------------------------
 
-    /// Shows the selected connection's page: what it's doing and what can
-    /// be done next, centred, as on the Mac.
+    /// Shows the selected connection: its tab if it has one in this
+    /// window, else its page, centred.
     fn show_page(self: &Rc<Self>) {
         let key = self.selected.borrow().clone();
-        let p = key.as_deref().and_then(|k| self.profile_by_key(k));
+        let p = key.as_deref().and_then(|k| self.profile_by_key(k).or_else(|| self.tab_profile(k)));
         let Some(p) = p else {
-            self.title.set_title("PlainRDP");
-            self.title.set_subtitle("");
+            let open = self.tabs.borrow().len();
+            let (title, subtitle) = if self.tab_view.n_pages() > 1 {
+                ("Overview".to_string(), if open == 1 { "1 session".to_string() } else { format!("{open} sessions") })
+            } else {
+                ("PlainRDP".to_string(), String::new())
+            };
+            self.title.set_title(&title);
+            self.title.set_subtitle(&subtitle);
             self.window.set_title(Some("PlainRDP"));
             self.page.set_child(Some(&self.empty_page()));
+            self.update_content();
             return;
         };
-        let key = session_key(&p);
         self.title.set_title(&p.name);
         self.title.set_subtitle(&p.host);
         self.window.set_title(Some(&format!("{} — PlainRDP", p.name)));
+        self.page.set_child(Some(&self.status_widget(&p, false)));
+        self.update_content();
+    }
 
-        let running = self.sessions.borrow().contains_key(&key);
+    /// What a connection is doing and what can be done next: its page, or
+    /// what its tab shows instead of a desktop.
+    fn status_widget(self: &Rc<Self>, p: &Profile, in_tab: bool) -> gtk::Widget {
+        let key = session_key(p);
+        let embedded = self.embedded.borrow().get(&key).cloned();
+        let starting = self.tabs.borrow().get(&key).is_some_and(|t| t.starting);
+        let external = self.sessions.borrow().contains_key(&key);
         let ending = self.endings.borrow().get(&key).cloned();
         type Action = Box<dyn Fn(&Rc<Window>, &Profile)>;
-        let (title, message, buttons): (String, String, Vec<(&str, Action)>) = match (running, ending) {
-            (true, _) => (
-                format!("{} Is Open", p.name),
-                format!("The session is in its own FreeRDP window.\n{}", host_line(&p)),
-                vec![
-                    ("Disconnect", Box::new(|this, p| this.disconnect(p))),
-                    ("Edit Connection…", Box::new(|this, p| this.edit(p.clone(), false))),
-                ],
-            ),
-            (false, Some(Ending::Error { title, message, auth, .. })) => (
+        let close: (&str, Action) = if in_tab {
+            ("Close Tab", Box::new(|this, p| this.close_tab(&session_key(p))))
+        } else {
+            ("Dismiss", Box::new(|this, p| this.dismiss(p)))
+        };
+        let mut spinner = false;
+        let mut suggest = true;
+        let (title, message, buttons): (String, String, Vec<(&str, Action)>) = match (embedded, external, ending) {
+            // Its tab is in a window of its own.
+            (Some(s), _, _) if !in_tab && s.is_connected() => {
+                suggest = false;
+                (
+                    format!("{} Is in Its Own Window", p.name),
+                    host_line(p),
+                    vec![
+                        ("Show Window", Box::new(|this, p| this.select_tab(&session_key(p)))),
+                        ("Disconnect", Box::new(|this, p| this.close_tab(&session_key(p)))),
+                    ],
+                )
+            }
+            _ if starting => {
+                spinner = true;
+                suggest = false;
+                (
+                    format!("Connecting to {}…", p.name),
+                    p.host.clone(),
+                    vec![("Cancel", Box::new(|this, p| this.close_tab(&session_key(p))))],
+                )
+            }
+            (Some(_), _, _) => {
+                spinner = true;
+                suggest = false;
+                (
+                    format!("Connecting to {}…", p.name),
+                    p.host.clone(),
+                    vec![("Cancel", Box::new(|this, p| this.close_tab(&session_key(p))))],
+                )
+            }
+            (None, true, _) => {
+                suggest = false;
+                (
+                    format!("{} Is Open", p.name),
+                    format!("The session is in its own FreeRDP window.\n{}", host_line(p)),
+                    vec![
+                        ("Disconnect", Box::new(|this, p| this.disconnect_key(&session_key(p)))),
+                        ("Edit Connection…", Box::new(|this, p| this.edit(p.clone(), false))),
+                    ],
+                )
+            }
+            (None, false, Some(Ending::Error { title, message, auth, .. })) => (
                 title,
                 message,
                 vec![
                     if auth {
                         ("Try Again", Box::new(|this: &Rc<Window>, p: &Profile| {
-                            this.ask_and_launch(p.clone(), Some("The username or password was incorrect."))
+                            // An item is read again, perhaps since fixed.
+                            if p.password_ref.trim().is_empty() {
+                                this.ask_and_launch(p.clone(), Some("The username or password was incorrect."))
+                            } else {
+                                this.connect(p.clone())
+                            }
                         }) as Action)
                     } else {
                         ("Reconnect", Box::new(|this: &Rc<Window>, p: &Profile| this.connect(p.clone())) as Action)
                     },
                     ("Show Log", Box::new(|this, p| this.show_log(p))),
                     ("Edit Connection…", Box::new(|this, p| this.edit(p.clone(), false))),
-                    ("Dismiss", Box::new(|this, p| this.dismiss(p))),
+                    close,
                 ],
             ),
-            (false, Some(Ending::Notice(message))) => (
+            (None, false, Some(Ending::Notice(message))) => (
                 format!("{} Disconnected", p.name),
                 message,
-                vec![
-                    ("Reconnect", Box::new(|this, p| this.connect(p.clone()))),
-                    ("Dismiss", Box::new(|this, p| this.dismiss(p))),
-                ],
+                vec![("Reconnect", Box::new(|this, p| this.connect(p.clone()))), close],
             ),
-            (false, _) => (
+            (None, false, _) => (
                 p.name.clone(),
-                host_line(&p),
+                host_line(p),
                 vec![
                     ("Connect", Box::new(|this, p| this.connect(p.clone()))),
                     ("Edit Connection…", Box::new(|this, p| this.edit(p.clone(), false))),
@@ -603,7 +738,7 @@ impl Window {
         };
 
         let stack = centred_box();
-        stack.append(&avatar::avatar(&p, 72));
+        stack.append(&avatar::avatar(p, 72));
         stack.append(
             &gtk::Label::builder()
                 .label(&title)
@@ -624,10 +759,13 @@ impl Window {
                     .build(),
             );
         }
+        if spinner {
+            stack.append(&adw::Spinner::builder().width_request(24).height_request(24).halign(gtk::Align::Center).build());
+        }
         let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).margin_top(8).build();
         for (i, (label, f)) in buttons.into_iter().enumerate() {
             let b = gtk::Button::with_label(label);
-            if i == 0 && !running {
+            if i == 0 && suggest {
                 b.add_css_class("suggested-action");
             }
             let (weak, p) = (Rc::downgrade(self), p.clone());
@@ -639,7 +777,7 @@ impl Window {
             row.append(&b);
         }
         stack.append(&row);
-        self.page.set_child(Some(&stack));
+        stack.upcast()
     }
 
     /// The page when no connection is chosen.
@@ -717,15 +855,23 @@ impl Window {
 
     fn connect(self: &Rc<Self>, p: Profile) {
         let key = session_key(&p);
-        if p.path.is_some() {
-            self.endings.borrow_mut().remove(&key);
+        // An open session is shown, not opened again.
+        let live = self.sessions.borrow().contains_key(&key)
+            || self.embedded.borrow().contains_key(&key)
+            || self.tabs.borrow().get(&key).is_some_and(|t| t.starting);
+        if live {
             self.select_key(&key);
-        }
-        if self.sessions.borrow().contains_key(&key) {
-            if p.path.is_none() {
-                self.toast(&format!("Already connected to {}", p.name));
-            }
+            self.select_tab(&key);
             return;
+        }
+        self.endings.borrow_mut().remove(&key);
+        self.select_key(&key);
+        #[cfg(debug_assertions)]
+        if let Ok(password) = std::env::var("PLAINRDP_TEST_PASSWORD") {
+            return self.launch(p, Some(password));
+        }
+        if !p.password_ref.trim().is_empty() {
+            return self.launch_from_manager(p);
         }
         match credentials::lookup(&p) {
             Some(password) => self.launch(p, Some(password)),
@@ -756,6 +902,37 @@ impl Window {
         });
     }
 
+    /// Reads the sign-in from the connection's password manager item (which
+    /// may wait for an unlock, so off the main thread), then connects.
+    fn launch_from_manager(self: &Rc<Self>, mut p: Profile) {
+        let name = Manager::of(&p.password_ref).map_or("the password manager", Manager::name);
+        let asking = adw::Toast::builder().title(format!("Asking {name} for {}'s sign-in…", p.name)).timeout(0).build();
+        self.toasts.add_toast(asking.clone());
+        let reference = p.password_ref.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || crate::managers::read_login(&reference))
+                .await
+                .unwrap_or_else(|_| Err("Reading the password manager failed.".into()));
+            asking.dismiss();
+            let Some(this) = weak.upgrade() else { return };
+            match result {
+                Ok((user, password)) => {
+                    // The item's username wins; its domain too, if it has one.
+                    if let Some(user) = user {
+                        let domain = p.domain.clone();
+                        p.set_user(&user);
+                        if p.domain.is_empty() {
+                            p.domain = domain;
+                        }
+                    }
+                    this.launch(p, Some(password));
+                }
+                Err(message) => this.report(&p, Ending::Error { title: format!("Couldn't Read {name}"), message, auth: false }),
+            }
+        });
+    }
+
     /// Picks a window size for "Automatic": 80% of the current monitor.
     fn auto_size(&self) -> (u32, u32) {
         let monitor = self.window.surface().and_then(|s| gdk::Display::default()?.monitor_at_surface(&s));
@@ -770,7 +947,13 @@ impl Window {
     }
 
     fn launch(self: &Rc<Self>, p: Profile, password: Option<String>) {
-        let cant = |message: String| Ending::Error { title: "Can't Connect".into(), message, auth: false, log: String::new() };
+        if p.opens_in_tab() {
+            if p.path.is_none() {
+                self.offer_to_save(p.clone());
+            }
+            return self.launch_embedded(p, password);
+        }
+        let cant = |message: String| Ending::Error { title: "Can't Connect".into(), message, auth: false };
         let (client, kind) = match freerdp::resolve_client(&p) {
             Ok(found) => found,
             Err(message) => return self.report(&p, cant(message)),
@@ -790,7 +973,11 @@ impl Window {
         });
         match session {
             Ok(session) => {
-                self.sessions.borrow_mut().insert(key, session);
+                self.sessions.borrow_mut().insert(key.clone(), session);
+                // Its tab says where it is and offers to end it.
+                self.ensure_tab(&p);
+                self.refresh_tab(&key);
+                self.select_tab(&key);
                 self.rebuild_rows();
                 if p.path.is_none() {
                     self.offer_to_save(p);
@@ -816,9 +1003,30 @@ impl Window {
     }
 
     fn disconnect(self: &Rc<Self>, p: &Profile) {
-        if let Some(session) = self.sessions.borrow().get(&session_key(p)) {
-            session.disconnect();
-        }
+        self.disconnect_key(&session_key(p));
+    }
+
+    /// Asks before closing the window ends the sessions in its tabs.
+    fn confirm_close(self: &Rc<Self>, live: usize) {
+        let heading = if live == 1 { "Disconnect 1 Session?".to_string() } else { format!("Disconnect {live} Sessions?") };
+        let dialog = adw::AlertDialog::builder()
+            .heading(heading)
+            .body("Closing PlainRDP disconnects the sessions in its tabs.")
+            .close_response("cancel")
+            .default_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("close", "Disconnect and Close")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(self);
+        dialog.connect_response(Some("close"), move |_, _| {
+            let Some(this) = weak.upgrade() else { return };
+            let keys: Vec<String> = this.embedded.borrow().keys().cloned().collect();
+            for key in keys {
+                this.close_tab(&key);
+            }
+            this.window.close();
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn session_ended(self: &Rc<Self>, id: u64, p: Profile, ending: Ending) {
@@ -846,83 +1054,47 @@ impl Window {
         self.report(&p, ending);
     }
 
-    /// Shows how a session ended: on a saved connection's page and in the
-    /// sidebar, or for a Quick Connect in a toast or dialog.
+    /// Shows how a session ended. A plain sign-out closes its tab; anything
+    /// else stays on the tab to explain, with a dot in the sidebar.
     fn report(self: &Rc<Self>, p: &Profile, ending: Ending) {
         let key = session_key(p);
-        if p.path.is_none() {
-            self.rebuild_rows();
-            match ending {
-                Ending::Normal => {}
-                Ending::Notice(text) => self.toast(&format!("{}: {text}", p.name)),
-                Ending::Error { title, message, auth, log } => self.show_error(&title, &message, &log, p, auth),
+        let error_title = match &ending {
+            Ending::Error { title, .. } => Some(title.clone()),
+            _ => None,
+        };
+        if let Ending::Normal = ending {
+            self.endings.borrow_mut().remove(&key);
+            if self.tabs.borrow().contains_key(&key) {
+                self.close_tab(&key);
+            } else {
+                self.rebuild_rows();
             }
             return;
         }
-        let is_error = matches!(ending, Ending::Error { .. });
-        let title = match &ending {
-            Ending::Error { title, .. } => title.clone(),
-            _ => String::new(),
-        };
-        match ending {
-            Ending::Normal => {
-                self.endings.borrow_mut().remove(&key);
+        self.endings.borrow_mut().insert(key.clone(), ending);
+        self.ensure_tab(p);
+        self.refresh_tab(&key);
+        // An error on a tab out of sight is marked, and a toast offers it.
+        let shown = self.selected.borrow().as_deref() == Some(key.as_str());
+        self.rebuild_rows();
+        if let Some(title) = error_title {
+            if let Some(page) = self.tabs.borrow().get(&key).map(|t| t.page.clone()) {
+                page.set_needs_attention(!shown);
             }
-            ending => {
-                self.endings.borrow_mut().insert(key.clone(), ending);
+            if shown {
+                self.select_tab(&key);
+            } else {
+                let toast = adw::Toast::builder().title(format!("{}: {title}", p.name)).button_label("Show").build();
+                let weak = Rc::downgrade(self);
+                toast.connect_button_clicked(move |_| {
+                    if let Some(this) = weak.upgrade() {
+                        this.select_key(&key);
+                        this.select_tab(&key);
+                    }
+                });
+                self.toasts.add_toast(toast);
             }
         }
-        // An error is shown straight away unless another connection's page
-        // is up; then the sidebar marks it and a toast offers to show it.
-        let elsewhere = self.selected.borrow().as_ref().is_some_and(|k| *k != key);
-        if is_error && !elsewhere {
-            self.select_key(&key);
-        } else {
-            self.rebuild_rows();
-        }
-        if is_error && elsewhere {
-            let toast = adw::Toast::builder().title(format!("{}: {title}", p.name)).button_label("Show").build();
-            let weak = Rc::downgrade(self);
-            toast.connect_button_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.select_key(&key);
-                }
-            });
-            self.toasts.add_toast(toast);
-        }
-    }
-
-    /// Errors for Quick Connect sessions, which have no page of their own.
-    fn show_error(self: &Rc<Self>, title: &str, message: &str, log: &str, p: &Profile, auth: bool) {
-        let dialog = adw::AlertDialog::builder().heading(title).body(message).close_response("close").build();
-        dialog.add_response("close", "Close");
-        if auth {
-            dialog.add_response("retry", "Try Again");
-            dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-            dialog.set_default_response(Some("retry"));
-        }
-        if !log.trim().is_empty() {
-            let view = gtk::TextView::builder()
-                .editable(false)
-                .monospace(true)
-                .wrap_mode(gtk::WrapMode::WordChar)
-                .top_margin(6)
-                .bottom_margin(6)
-                .left_margin(6)
-                .right_margin(6)
-                .build();
-            view.buffer().set_text(log);
-            let scroller = gtk::ScrolledWindow::builder().min_content_height(180).child(&view).css_classes(["card"]).build();
-            dialog.set_extra_child(Some(&gtk::Expander::builder().label("Details").child(&scroller).build()));
-        }
-        let weak = Rc::downgrade(self);
-        let p = p.clone();
-        dialog.connect_response(Some("retry"), move |_, _| {
-            if let Some(this) = weak.upgrade() {
-                this.ask_and_launch(p.clone(), Some("The username or password was incorrect."));
-            }
-        });
-        dialog.present(Some(&self.window));
     }
 
     // -- Managing connections -------------------------------------------------
@@ -931,8 +1103,9 @@ impl Window {
         let title = if is_new { "New Connection" } else { "Edit Connection" };
         let before = p.clone();
         let weak = Rc::downgrade(self);
-        editor::open(&self.window, p, title, move |mut p, password| {
+        editor::open(&self.window, p, title, move |mut p, passwords| {
             let Some(this) = weak.upgrade() else { return };
+            let password = passwords.sign_in;
             if let Err(e) = profile::save(&mut p) {
                 this.toast(&format!("Couldn't save the connection: {e}"));
                 return;
@@ -944,6 +1117,11 @@ impl Window {
                 this.forget_password_if_unused(&p, &p);
             } else if let Err(e) = credentials::store(&p, &password) {
                 this.toast(&format!("Couldn't save the password: {e}"));
+            }
+            if passwords.desktop.is_empty() {
+                credentials::clear_desktop_password(&p.id);
+            } else if let Err(e) = credentials::store_desktop_password(&p, &passwords.desktop) {
+                this.toast(&format!("Couldn't save the desktop password: {e}"));
             }
             // A renamed connection keeps its running session, its ending
             // and its place as the one shown.
@@ -959,9 +1137,22 @@ impl Window {
                     if let Some(e) = ending {
                         this.endings.borrow_mut().insert(new_key.clone(), e);
                     }
+                    let session = this.embedded.borrow_mut().remove(&old_key);
+                    if let Some(s) = session {
+                        this.embedded.borrow_mut().insert(new_key.clone(), s);
+                    }
+                    let tab = this.tabs.borrow_mut().remove(&old_key);
+                    if let Some(t) = tab {
+                        this.tabs.borrow_mut().insert(new_key.clone(), t);
+                    }
                 }
             }
-            *this.selected.borrow_mut() = Some(new_key);
+            *this.selected.borrow_mut() = Some(new_key.clone());
+            // Its tab takes the new name and settings.
+            if this.tabs.borrow().contains_key(&new_key) {
+                this.ensure_tab(&p);
+                this.refresh_tab(&new_key);
+            }
             this.reload();
             if before.avatar != p.avatar && !before.avatar.is_empty() {
                 profile::remove_avatar_if_unused(&before.avatar, &this.profiles.borrow());
@@ -983,6 +1174,7 @@ impl Window {
     }
 
     fn duplicate(self: &Rc<Self>, p: Profile) {
+        let p_id = p.id.clone();
         let mut copy = p;
         copy.path = None;
         copy.id.clear();
@@ -993,6 +1185,11 @@ impl Window {
         }
         match profile::save(&mut copy) {
             Ok(()) => {
+                // The desktop password is kept by connection, so the copy
+                // gets its own.
+                if let Some(pw) = credentials::desktop_password(&p_id) {
+                    let _ = credentials::store_desktop_password(&copy, &pw);
+                }
                 self.reload();
                 self.edit(copy, false);
             }
@@ -1015,6 +1212,8 @@ impl Window {
             match profile::delete(&p) {
                 Ok(()) => {
                     this.forget_password_if_unused(&p, &p);
+                    credentials::clear_desktop_password(&p.id);
+                    this.close_tab(&session_key(&p));
                     this.endings.borrow_mut().remove(&session_key(&p));
                     this.reload();
                     if !p.avatar.is_empty() {
@@ -1099,6 +1298,10 @@ impl Window {
             let mut copy = p.clone();
             copy.id.clear();
             copy.avatar.clear();
+            // Its password stays here, so the login would be no use.
+            copy.desktop_login = profile::DesktopLogin::None;
+            copy.desktop_user.clear();
+            copy.desktop_password_only = false;
             match profile::write_file(&copy, &path) {
                 Ok(()) => this.toast(&format!("Exported {}", p.name)),
                 Err(e) => this.toast(&format!("Couldn't export: {e}")),

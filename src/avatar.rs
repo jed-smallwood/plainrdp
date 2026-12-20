@@ -1,6 +1,5 @@
-//! Connection avatars, status dots and the app's stylesheet, drawn the way
-//! PlainRDP for Mac draws them: a picture, or initials on a palette colour,
-//! in a circle.
+//! Connection avatars, status dots and the app's stylesheet. An avatar is a
+//! picture, or initials on a palette colour, in a circle.
 
 use std::path::Path;
 
@@ -15,6 +14,7 @@ pub fn load_css() {
     for (name, (r, g, b)) in PALETTE {
         let c = |v: f64| (v * 255.0).round() as u8;
         css.push_str(&format!(".avatar-{name} {{ background-color: rgb({}, {}, {}); }}\n", c(*r), c(*g), c(*b)));
+        css.push_str(&format!(".thumb-{name} {{ border-color: rgb({}, {}, {}); }}\n", c(*r), c(*g), c(*b)));
     }
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
