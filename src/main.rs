@@ -5,6 +5,7 @@ mod freerdp;
 mod managers;
 mod profile;
 mod prompt;
+mod proton;
 mod rdp;
 mod window;
 

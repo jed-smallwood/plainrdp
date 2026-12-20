@@ -15,6 +15,7 @@ make icon SRC=img.png  # regenerate the icon set from a square image
 | `src/freerdp.rs`    | Picking a client, building arguments, exit codes     |
 | `src/credentials.rs`| Keyring access, desktop logins                       |
 | `src/managers.rs`   | 1Password (`op`) and Proton Pass (`pass-cli`) items  |
+| `src/proton.rs`     | Signing in to Proton Pass through its web login      |
 | `src/window/mod.rs` | Main window (sidebar, connection page), connecting   |
 | `src/window/tabs.rs`| Session tabs, windows of their own, cert/sign-in,    |
 |                     | typing desktop logins                                |

@@ -928,6 +928,18 @@ impl Window {
                     }
                     this.launch(p, Some(password));
                 }
+                // Signed out of Proton Pass: sign in here, then try again.
+                Err(message) if crate::managers::needs_proton_sign_in(&message) => {
+                    let weak = Rc::downgrade(&this);
+                    crate::proton::sign_in(&this.window, move |ok| {
+                        let Some(this) = weak.upgrade() else { return };
+                        if ok {
+                            this.launch_from_manager(p);
+                        } else {
+                            this.report(&p, Ending::Error { title: format!("Couldn't Read {name}"), message, auth: false });
+                        }
+                    });
+                }
                 Err(message) => this.report(&p, Ending::Error { title: format!("Couldn't Read {name}"), message, auth: false }),
             }
         });

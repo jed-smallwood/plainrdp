@@ -215,11 +215,22 @@ fn op_items_from(json: &str) -> Result<Vec<VaultItem>, String> {
 // and `item list` take `--output json`; with no session, commands fail with
 // "This operation requires an authenticated client".
 
+/// What an error says when Proton Pass needs signing in, which PlainRDP
+/// can do itself (see `proton::sign_in`).
+const SIGNED_OUT: &str = "Proton Pass isn't signed in.";
+
+/// Whether an error from here means Proton Pass needs signing in.
+pub fn needs_proton_sign_in(error: &str) -> bool {
+    error.starts_with(SIGNED_OUT)
+}
+
+pub fn pass_cli() -> Result<PathBuf, String> {
+    pass_tool()
+}
+
 fn pass_tool() -> Result<PathBuf, String> {
     find_tool("pass-cli").ok_or_else(|| {
-        "The Proton Pass CLI isn't installed. Install it (see proton.me/pass/download), then sign in with \
-         “pass-cli login” in a terminal."
-            .to_string()
+        "The Proton Pass CLI isn't installed. Install it (see proton.me/pass/download), then try again.".to_string()
     })
 }
 
@@ -236,12 +247,12 @@ fn pass(tool: &Path, args: &[&str]) -> Result<String, String> {
     let err = String::from_utf8_lossy(&out.stderr);
     let err = err.trim();
     if err.contains("requires an authenticated client") {
-        return Err("Proton Pass isn't signed in. In a terminal, run “pass-cli login”, then try again.".into());
+        return Err(format!("{SIGNED_OUT} Sign in to use its items."));
     }
     let err = err.strip_prefix("Error:").unwrap_or(err).trim();
     let err = if err.is_empty() { "the CLI failed without saying why" } else { err };
     Err(format!(
-        "Proton Pass: {err}\nIf the session is locked or ended, run “pass-cli session unlock” or “pass-cli login” in a terminal."
+        "Proton Pass: {err}\nIf its session is locked, unlock it with “pass-cli session unlock” in a terminal."
     ))
 }
 
@@ -478,7 +489,7 @@ esac"#;
         let _turn = take_turn();
         let tool = fake_pass_cli("signed-out", "echo 'Error: This operation requires an authenticated client' >&2; exit 1");
         let err = pass_read_login_with(&tool, "Personal", "Dev01", None).unwrap_err();
-        assert!(err.contains("isn't signed in") && err.contains("pass-cli login"), "{err}");
+        assert!(needs_proton_sign_in(&err), "{err}");
 
         let tool = fake_pass_cli("other", "echo 'Error: Error retrieving item' >&2; exit 1");
         let err = pass_read_login_with(&tool, "Personal", "Dev01", None).unwrap_err();

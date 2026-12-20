@@ -43,8 +43,9 @@ protocol support (multi-monitor, RemoteFX/GFX, gateways, device redirection).
 - **1Password and Proton Pass.** A connection can take its username and
   password from an item in 1Password (`op://Vault/Item`) or Proton Pass
   (`pass://Vault/Item`), read through their command-line tools (`op` with
-  the 1Password app's CLI integration on, or `pass-cli` after
-  `pass-cli login`) each time it connects. **Choose…** in the editor lists
+  the 1Password app's CLI integration on, or `pass-cli`) each time it
+  connects. If Proton Pass isn't signed in, PlainRDP opens its sign-in page
+  in your browser and carries on once you've signed in. **Choose…** in the editor lists
   your login items. Imported `.rdp` files never keep an item reference.
 - **Desktop logins.** For a login screen inside the remote desktop, such as
   GNOME's, PlainRDP can type a saved username and password for you (**Type

@@ -586,6 +586,16 @@ impl Window {
             let Some(this) = weak.upgrade() else { return };
             match result {
                 Ok((user, password)) => this.type_login_when_released(key, user, password, 0),
+                // Signed out of Proton Pass: sign in here, then try again.
+                Err(message) if crate::managers::needs_proton_sign_in(&message) => {
+                    let parent = this.tab_window(&key).unwrap_or_else(|| this.window.clone().upcast());
+                    let weak = Rc::downgrade(&this);
+                    crate::proton::sign_in(&parent, move |ok| {
+                        if let (true, Some(this)) = (ok, weak.upgrade()) {
+                            this.type_desktop_login(&key);
+                        }
+                    });
+                }
                 Err(message) => this.alert("Couldn't Type the Desktop Login", &message),
             }
         });

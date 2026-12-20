@@ -540,6 +540,18 @@ impl ItemPicker {
                     .unwrap_or_else(|_| Err(format!("Asking {} failed.", manager.name())));
                 button.set_sensitive(true);
                 button.set_label("Choose…");
+                // Signed out of Proton Pass: sign in here, then list again.
+                if let Err(e) = &result
+                    && managers::needs_proton_sign_in(e)
+                {
+                    let again = button.clone();
+                    crate::proton::sign_in(&button, move |ok| {
+                        if ok {
+                            again.emit_clicked();
+                        }
+                    });
+                    return;
+                }
                 popover.set_child(Some(&item_list(manager, result, &row, &popover)));
                 popover.popup();
             });
