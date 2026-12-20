@@ -14,9 +14,19 @@ make icon SRC=img.png  # regenerate the icon set from a square image
 | `src/profile.rs`    | Connection model, `.rdp` reading/writing, storage    |
 | `src/freerdp.rs`    | Picking a client, building arguments, exit codes     |
 | `src/credentials.rs`| Keyring access                                       |
-| `src/window.rs`     | Main window, connecting, error handling              |
+| `src/window.rs`     | Main window (sidebar, connection page), connecting   |
+| `src/avatar.rs`     | Avatars, status dots, loading `src/style.css`        |
 | `src/editor.rs`     | The connection editor                                |
 | `src/prompt.rs`     | The sign-in prompt                                   |
+
+Debug builds read a few environment variables to help check the UI, for
+example headless under Broadway (`gtk4-broadwayd :7`, then
+`GDK_BACKEND=broadway BROADWAY_DISPLAY=:7 cargo run`). Point `XDG_DATA_HOME`
+and `XDG_CONFIG_HOME` at a scratch folder to use test connections.
+
+- `PLAINRDP_SELECT=<name>` shows that connection's page on launch.
+- `PLAINRDP_EDIT=<name>` opens its editor on launch.
+- `PLAINRDP_SNAPSHOT_DIR=<dir>` writes the window to `<dir>/N.png` every 2 s.
 
 ## Branches and pull requests
 

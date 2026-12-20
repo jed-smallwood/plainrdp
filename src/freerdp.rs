@@ -200,7 +200,7 @@ pub fn build_args(
 }
 
 /// How a session ended, in terms the UI can act on.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Ending {
     /// Closed normally; nothing to say.
     Normal,

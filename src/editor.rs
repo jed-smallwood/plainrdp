@@ -1,13 +1,16 @@
 //! The connection editor: one dialog with General, Display, Devices and
 //! Advanced tabs.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::gio;
 
+use crate::avatar;
 use crate::credentials;
-use crate::profile::{Audio, CertPolicy, Client, Network, Profile, ScreenMode};
+use crate::profile::{self, Audio, CertPolicy, Client, Network, PALETTE, Profile, ScreenMode};
 
 const SIZES: &[(u32, u32)] = &[(1280, 720), (1600, 900), (1920, 1080), (2560, 1440)];
 
@@ -66,7 +69,9 @@ pub fn open(
     if let Some(stored) = credentials::lookup(p) {
         password.set_text(&stored);
     }
+    let looks = AvatarPicker::new(p, &name);
     let general = page(&[
+        looks.group.clone(),
         group("Connection", "", &[name.upcast_ref(), host.upcast_ref()]),
         group(
             "Sign In",
@@ -329,10 +334,154 @@ pub fn open(
                 extra.add_css_class("error");
                 return;
             }
+            p.color = looks.color.borrow().clone();
+            match &*looks.picture.borrow() {
+                Picture::Keep => {}
+                Picture::Remove => p.avatar.clear(),
+                Picture::Set(path) => match profile::store_avatar(path) {
+                    Ok(file) => p.avatar = file,
+                    Err(e) => {
+                        stack.set_visible_child_name("general");
+                        looks.group.set_description(Some(&e));
+                        return;
+                    }
+                },
+            }
             on_save(p, password.text().into());
             dialog.close();
         });
     }
 
     dialog.present(Some(parent));
+}
+
+/// What the editor does with the avatar picture on Save.
+enum Picture {
+    Keep,
+    Remove,
+    Set(PathBuf),
+}
+
+/// The Avatar group: a preview, Choose Picture and Remove, and the colour
+/// swatches, as in PlainRDP for Mac.
+struct AvatarPicker {
+    group: adw::PreferencesGroup,
+    color: RefCell<String>,
+    picture: RefCell<Picture>,
+    preview: gtk::Box,
+    swatches: RefCell<Vec<(String, gtk::Button)>>,
+    remove: gtk::Button,
+    name: adw::EntryRow,
+    original: Profile,
+}
+
+impl AvatarPicker {
+    fn new(p: &Profile, name: &adw::EntryRow) -> Rc<Self> {
+        let preview = gtk::Box::builder().valign(gtk::Align::Center).build();
+        let choose = gtk::Button::with_label("Choose Picture…");
+        let remove = gtk::Button::with_label("Remove Picture");
+        let buttons = gtk::Box::builder().spacing(8).build();
+        buttons.append(&choose);
+        buttons.append(&remove);
+        let swatch_row = gtk::Box::builder().spacing(2).build();
+        let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).valign(gtk::Align::Center).build();
+        right.append(&buttons);
+        right.append(&swatch_row);
+        let line = gtk::Box::builder().spacing(16).margin_top(4).margin_bottom(4).build();
+        line.append(&preview);
+        line.append(&right);
+        let group = adw::PreferencesGroup::builder()
+            .title("Avatar")
+            .description("A picture, or initials on a colour. The colour is used without a picture too.")
+            .build();
+        group.add(&line);
+
+        let this = Rc::new(Self {
+            group,
+            color: RefCell::new(p.color.clone()),
+            picture: RefCell::new(Picture::Keep),
+            preview,
+            swatches: RefCell::new(Vec::new()),
+            remove: remove.clone(),
+            name: name.clone(),
+            original: p.clone(),
+        });
+
+        for (color, _) in PALETTE {
+            let b = gtk::Button::builder()
+                .child(&avatar::build("", color, None, 18))
+                .tooltip_text(*color)
+                .css_classes(["flat", "swatch"])
+                .build();
+            let (weak, c) = (Rc::downgrade(&this), color.to_string());
+            b.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    *this.color.borrow_mut() = c.clone();
+                    this.refresh();
+                }
+            });
+            swatch_row.append(&b);
+            this.swatches.borrow_mut().push((color.to_string(), b));
+        }
+
+        let weak = Rc::downgrade(&this);
+        choose.connect_clicked(move |button| {
+            let Some(this) = weak.upgrade() else { return };
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Pictures"));
+            filter.add_pixbuf_formats();
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk::FileDialog::builder().title("Choose a Picture").filters(&filters).build();
+            let parent = button.root().and_downcast::<gtk::Window>();
+            let weak = Rc::downgrade(&this);
+            dialog.open(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+                let (Some(this), Ok(file)) = (weak.upgrade(), result) else { return };
+                if let Some(path) = file.path() {
+                    *this.picture.borrow_mut() = Picture::Set(path);
+                    this.refresh();
+                }
+            });
+        });
+        let weak = Rc::downgrade(&this);
+        remove.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                *this.picture.borrow_mut() = Picture::Remove;
+                this.refresh();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        name.connect_changed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.refresh();
+            }
+        });
+        this.refresh();
+        this
+    }
+
+    /// Redraws the preview and rings the colour in use.
+    fn refresh(&self) {
+        let mut p = self.original.clone();
+        p.name = self.name.text().trim().to_string();
+        p.color = self.color.borrow().clone();
+        let picture = match &*self.picture.borrow() {
+            Picture::Keep => p.avatar_path(),
+            Picture::Remove => None,
+            Picture::Set(path) => Some(path.clone()),
+        };
+        let (color, _) = p.palette_entry();
+        while let Some(child) = self.preview.first_child() {
+            self.preview.remove(&child);
+        }
+        self.preview.append(&avatar::build(&p.initials(), color, picture.as_deref(), 56));
+        self.remove.set_sensitive(picture.is_some());
+        for (name, button) in self.swatches.borrow().iter() {
+            if name == color {
+                button.add_css_class("chosen");
+            } else {
+                button.remove_css_class("chosen");
+            }
+        }
+    }
 }

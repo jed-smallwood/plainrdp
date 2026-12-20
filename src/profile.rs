@@ -53,6 +53,22 @@ pub enum CertPolicy {
     Ignore,
 }
 
+/// The avatar colours offered in the editor, as sRGB: the same names and
+/// colours as PlainRDP for Mac, so a connection looks alike on both.
+pub const PALETTE: &[(&str, (f64, f64, f64))] = &[
+    ("blue", (0.20, 0.47, 0.96)),
+    ("purple", (0.56, 0.33, 0.86)),
+    ("pink", (0.91, 0.30, 0.55)),
+    ("red", (0.89, 0.27, 0.24)),
+    ("orange", (0.95, 0.55, 0.16)),
+    ("green", (0.22, 0.68, 0.36)),
+    ("teal", (0.13, 0.62, 0.66)),
+    ("graphite", (0.45, 0.47, 0.50)),
+];
+
+const KEY_ID: &str = "x-plainrdp id";
+const KEY_COLOR: &str = "x-plainrdp color";
+const KEY_AVATAR: &str = "x-plainrdp avatar";
 const KEY_CERTS: &str = "x-plainrdp certificates";
 const KEY_EXTRA: &str = "x-plainrdp extra args";
 const KEY_CLIENT: &str = "x-plainrdp client";
@@ -62,6 +78,8 @@ const LEGACY_KEY_PREFIXES: &[&str] = &["x-easyrdp ", "x-frontdesk ", "x-rdplaunc
 
 #[derive(Clone, Debug)]
 pub struct Profile {
+    /// Stable id, shared with PlainRDP for Mac; picks the default colour.
+    pub id: String,
     pub name: String,
     /// `host` or `host:port`.
     pub host: String,
@@ -89,6 +107,11 @@ pub struct Profile {
     pub extra_args: String,
     pub client: Client,
 
+    /// Palette colour name for the avatar; empty picks one from the id.
+    pub color: String,
+    /// File name of the avatar picture in `avatars_dir()`, or empty.
+    pub avatar: String,
+
     /// File this profile was loaded from; `None` for unsaved connections.
     pub path: Option<PathBuf>,
     /// Entries we don't interpret, kept so round-tripping is lossless.
@@ -98,6 +121,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            id: String::new(),
             name: String::new(),
             host: String::new(),
             username: String::new(),
@@ -118,6 +142,8 @@ impl Default for Profile {
             certificates: CertPolicy::Ask,
             extra_args: String::new(),
             client: Client::Auto,
+            color: String::new(),
+            avatar: String::new(),
             path: None,
             other: Vec::new(),
         }
@@ -140,6 +166,32 @@ impl Profile {
             (true, false) => self.username.clone(),
             (false, false) => format!("{}\\{}", self.domain, self.username),
         }
+    }
+
+    /// The palette entry for the avatar: the chosen colour, or one picked
+    /// from the id (the name for a connection that has none yet), the same
+    /// way PlainRDP for Mac picks it.
+    pub fn palette_entry(&self) -> &'static (&'static str, (f64, f64, f64)) {
+        PALETTE.iter().find(|(n, _)| *n == self.color).unwrap_or_else(|| {
+            let seed = if self.id.is_empty() { &self.name } else { &self.id };
+            let hash = seed.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+            &PALETTE[hash as usize % PALETTE.len()]
+        })
+    }
+
+    /// Path of the avatar picture, if there is one.
+    pub fn avatar_path(&self) -> Option<PathBuf> {
+        let a = &self.avatar;
+        if a.is_empty() || a.starts_with('.') || a.contains(['/', '\\']) {
+            return None;
+        }
+        let p = avatars_dir().join(a);
+        p.is_file().then_some(p)
+    }
+
+    /// Up to two letters for the default avatar (see `initials`).
+    pub fn initials(&self) -> String {
+        initials(&self.name)
     }
 
     /// Sets username and domain from `DOMAIN\user` or `user` input.
@@ -178,6 +230,9 @@ impl Profile {
                 None => key_lower,
             };
             match key_lower.as_str() {
+                KEY_ID => p.id = value.trim().to_string(),
+                KEY_COLOR => p.color = value.trim().to_string(),
+                KEY_AVATAR => p.avatar = value.trim().to_string(),
                 "full address" => p.host = value.trim().to_string(),
                 "username" => p.username = value.to_string(),
                 "domain" => p.domain = value.to_string(),
@@ -318,6 +373,15 @@ impl Profile {
         if !self.extra_args.is_empty() {
             put(KEY_EXTRA, "s", &self.extra_args);
         }
+        if !self.id.is_empty() {
+            put(KEY_ID, "s", &self.id);
+        }
+        if !self.color.is_empty() {
+            put(KEY_COLOR, "s", &self.color);
+        }
+        if !self.avatar.is_empty() {
+            put(KEY_AVATAR, "s", &self.avatar);
+        }
         match self.client {
             Client::Auto => {}
             Client::Sdl => put(KEY_CLIENT, "s", "sdl"),
@@ -333,11 +397,73 @@ impl Profile {
     }
 }
 
+/// Up to two letters for the default avatar: the first letters of the
+/// first two words, or for one word its first letter and last digit
+/// ("Dev01" → "D1") or else its second letter ("Web" → "We").
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == '.')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => {
+            let mut s = first(one);
+            if let Some(d) = one.chars().last().filter(|c| c.is_ascii_digit())
+                && one.chars().count() > 1
+            {
+                s.push(d);
+            } else if let Some(c) = one.chars().nth(1) {
+                s.extend(c.to_lowercase());
+            }
+            s
+        }
+        [a, b, ..] => first(a) + &first(b),
+    }
+}
+
+pub fn new_id() -> String {
+    gtk::glib::uuid_string_random().to_string()
+}
+
 // ---------------------------------------------------------------------------
 // Storage
 
 pub fn connections_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("plainrdp").join("connections")
+}
+
+pub fn avatars_dir() -> PathBuf {
+    gtk::glib::user_data_dir().join("plainrdp").join("avatars")
+}
+
+/// Copies a picture into the avatars folder as a 256-pixel square PNG,
+/// cropped to the middle. Returns its file name.
+pub fn store_avatar(src: &Path) -> Result<String, String> {
+    use gtk::gdk_pixbuf::{InterpType, Pixbuf};
+    let picture = Pixbuf::from_file(src).map_err(|e| format!("{} isn't a picture PlainRDP can use: {e}", src.display()))?;
+    let (w, h) = (picture.width(), picture.height());
+    let side = w.min(h);
+    let square = picture.new_subpixbuf((w - side) / 2, (h - side) / 2, side, side);
+    let scaled = square.scale_simple(256, 256, InterpType::Hyper).ok_or("Couldn't resize the picture.")?;
+    let dir = avatars_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    let file = format!("{}.png", new_id());
+    scaled
+        .savev(dir.join(&file), "png", &[])
+        .map_err(|e| format!("Couldn't save the picture: {e}"))?;
+    Ok(file)
+}
+
+/// Removes an avatar picture that no connection in `profiles` uses.
+pub fn remove_avatar_if_unused(file: &str, profiles: &[Profile]) {
+    let p = Profile { avatar: file.to_string(), ..Default::default() };
+    if let Some(path) = p.avatar_path()
+        && !profiles.iter().any(|o| o.avatar == file)
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Moves data and logs from the app's earlier names (EasyRDP, Frontdesk,
@@ -457,6 +583,9 @@ fn file_name_for(name: &str) -> String {
 /// Saves the profile under its name, renaming its file if the name changed
 /// and picking a unique file name if another connection already uses it.
 pub fn save(profile: &mut Profile) -> io::Result<()> {
+    if profile.id.is_empty() {
+        profile.id = new_id();
+    }
     let dir = connections_dir();
     fs::create_dir_all(&dir)?;
 
@@ -489,6 +618,41 @@ pub fn delete(profile: &Profile) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initials_match_the_mac_app() {
+        assert_eq!(initials("Dev01"), "D1");
+        assert_eq!(initials("web"), "We");
+        assert_eq!(initials("build server"), "BS");
+        assert_eq!(initials("db-prod.example"), "DP");
+        assert_eq!(initials("  "), "?");
+    }
+
+    #[test]
+    fn keeps_avatar_keys_shared_with_the_mac_app() {
+        let p = Profile::parse("full address:s:h\r\nx-plainrdp id:s:abc\r\nx-plainrdp color:s:teal\r\nx-plainrdp avatar:s:abc.png\r\n");
+        assert_eq!((p.id.as_str(), p.color.as_str(), p.avatar.as_str()), ("abc", "teal", "abc.png"));
+        assert!(p.other.is_empty());
+        let q = Profile::parse(&p.to_rdp());
+        assert_eq!((q.id, q.color, q.avatar), (p.id, p.color, p.avatar));
+        assert_eq!(Profile::parse(&Profile::default().to_rdp()).color, "");
+    }
+
+    #[test]
+    fn picks_a_colour_like_the_mac_app() {
+        let chosen = Profile { color: "pink".into(), ..Default::default() };
+        assert_eq!(chosen.palette_entry().0, "pink");
+        // The Mac app hashes the id the same way.
+        let p = Profile { id: "a".into(), ..Default::default() };
+        assert_eq!(p.palette_entry().0, PALETTE[97 % PALETTE.len()].0);
+    }
+
+    #[test]
+    fn avatar_names_stay_in_the_avatars_folder() {
+        for bad in ["../x.png", "..", ".hidden", "a/b.png", "a\\b.png"] {
+            assert_eq!(Profile { avatar: bad.into(), ..Default::default() }.avatar_path(), None, "{bad}");
+        }
+    }
 
     #[test]
     fn parses_mstsc_file() {

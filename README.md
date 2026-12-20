@@ -25,12 +25,16 @@ protocol support (multi-monitor, RemoteFX/GFX, gateways, device redirection).
 ## Features
 
 - **Quick Connect.** Type a name or address and press Enter.
-- **Saved connections.** Connect, edit, duplicate, export or delete them from
-  the list.
+- **Saved connections in a sidebar**, laid out like PlainRDP for Mac. Each has
+  an avatar: a picture you choose, or initials on one of eight colours. A dot
+  shows which are open (green) or failed (red). The sidebar can shrink to
+  avatars only. Right-click a connection to edit, duplicate, export or delete
+  it.
 - **A tidy editor.** Four tabs (General, Display, Devices, Advanced) with
   plain-language settings.
 - **Windows-compatible files.** Connections are standard `.rdp` files, so they
   also open in Windows Remote Desktop, and you can import existing `.rdp` files.
+  Avatar colours are kept under the same keys as PlainRDP for Mac.
 - **Passwords in your keyring.** They're stored with GNOME Keyring / Secret
   Service, never in files. Leave the password empty to be asked each time.
 - **Nothing sensitive on the command line.** Every option, including the
@@ -38,8 +42,8 @@ protocol support (multi-monitor, RemoteFX/GFX, gateways, device redirection).
 - **Connection bar.** An mstsc-style bar at the top of full-screen sessions to
   minimize, leave full screen or disconnect.
 - **Errors you can act on.** FreeRDP's exit codes become messages like
-  "Computer Not Found" or "Sign-in Failed", with a retry for wrong passwords
-  and the FreeRDP log one click away.
+  "Computer Not Found" or "Sign-in Failed" on the connection's page, with
+  Reconnect or Try Again, and Show Log for the FreeRDP log.
 - **Sessions outlive the window.** Close PlainRDP while connected and the
   session keeps running; the app exits when the last session ends.
 
@@ -82,12 +86,14 @@ This installs to `~/.local`. Launch **PlainRDP** from the app grid or run
 
 1. Type a computer name in **Quick Connect** and press Enter, or click **+** to
    save a connection.
-2. Click a saved connection to connect. If no password is stored, PlainRDP
-   asks for one and can remember it.
-3. Use the **⋯** menu on a connection to edit, duplicate, export or delete it.
+2. Click a saved connection in the sidebar to connect. If no password is
+   stored, PlainRDP asks for one and can remember it. Its page shows how the
+   session is doing, and how it ended.
+3. Right-click a connection to edit, duplicate, export or delete it.
 
 Shortcuts in the main window: **Ctrl+N** new connection, **Ctrl+O** import
-`.rdp` files, **Ctrl+L** jump to Quick Connect.
+`.rdp` files, **Ctrl+L** jump to Quick Connect, **F9** show or hide the
+sidebar.
 
 ### Leaving full screen
 
