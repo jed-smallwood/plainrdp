@@ -47,6 +47,20 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-12-21">
+      <description>
+        <p>Sessions now open in tabs inside PlainRDP, in a redesigned main window:</p>
+        <ul>
+          <li>The desktop follows the size of its tab, and a tab can move to a window of its own for another monitor or full screen</li>
+          <li>An Overview shows every open session in a grid, with an optional background picture</li>
+          <li>Saved connections are in a sidebar with avatars, and each connection's page shows its status and errors</li>
+          <li>Usernames and passwords can come from 1Password or Proton Pass items</li>
+          <li>A saved desktop login can be typed into a login screen inside the remote desktop</li>
+          <li>Connecting to GNOME Remote Desktop works with newer FreeRDP versions</li>
+          <li>Signing out of the remote computer is no longer shown as a failed connection</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.3.2" date="2026-11-30">
       <description>
         <p>A new, shaded app icon.</p>
