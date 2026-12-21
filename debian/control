@@ -8,7 +8,8 @@ Build-Depends: debhelper-compat (= 13),
                pkgconf | pkg-config,
                libgtk-4-dev (>= 4.18),
                libadwaita-1-dev (>= 1.7),
-               libsecret-1-dev
+               libsecret-1-dev,
+               freerdp3-dev (>= 3.0)
 Standards-Version: 4.7.0
 Homepage: https://github.com/jed-smallwood/plainrdp
 Vcs-Browser: https://github.com/jed-smallwood/plainrdp
@@ -18,10 +19,8 @@ Rules-Requires-Root: no
 Package: plainrdp
 Architecture: any
 Depends: ${shlibs:Depends},
-         ${misc:Depends},
-         freerdp3-x11 | freerdp3-sdl
-Recommends: freerdp3-x11,
-            freerdp3-sdl,
+         ${misc:Depends}
+Recommends: freerdp3-sdl | freerdp3-x11,
             gnome-keyring | kwalletmanager
 Description: simple remote desktop client built on FreeRDP
  PlainRDP is a GTK 4 / libadwaita front end for FreeRDP, in the spirit of
@@ -30,4 +29,6 @@ Description: simple remote desktop client built on FreeRDP
  .
  Connections are stored as Windows-compatible .rdp files, passwords are kept
  in the desktop keyring, and FreeRDP's errors are turned into clear messages.
- Sessions run in FreeRDP's own SDL or X11 client.
+ Sessions open in tabs, drawn by libfreerdp, and a tab can move to a window
+ of its own for another monitor or full screen. A session spanning every
+ monitor runs in FreeRDP's own SDL or X11 client.

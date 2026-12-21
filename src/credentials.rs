@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use libsecret::{Schema, SchemaAttributeType, SchemaFlags};
 
-use crate::profile::Profile;
+use crate::profile::{DesktopLogin, Profile};
 
 const SCHEMA: &str = "io.github.jed_smallwood.PlainRDP.Password";
 /// Passwords saved under the app's earlier names, newest first: EasyRDP,
@@ -88,6 +88,82 @@ pub fn clear(p: &Profile) {
     if let Err(err) = libsecret::password_clear_sync(Some(&schema()), attributes(p), gtk::gio::Cancellable::NONE) {
         eprintln!("keyring clear failed: {err}");
     }
+}
+
+// -- Desktop logins ------------------------------------------------------------
+//
+// The password typed into a login screen inside the remote desktop (see
+// `DesktopLogin`). Kept by connection id: it belongs to one connection.
+
+const DESKTOP_SCHEMA: &str = "io.github.jed_smallwood.PlainRDP.DesktopPassword";
+
+fn desktop_schema() -> Schema {
+    Schema::new(DESKTOP_SCHEMA, SchemaFlags::NONE, HashMap::from([("id", SchemaAttributeType::String)]))
+}
+
+pub fn desktop_password(id: &str) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    match libsecret::password_lookup_sync(Some(&desktop_schema()), HashMap::from([("id", id)]), gtk::gio::Cancellable::NONE) {
+        Ok(found) => found.map(Into::into),
+        Err(err) => {
+            eprintln!("keyring lookup failed: {err}");
+            None
+        }
+    }
+}
+
+pub fn store_desktop_password(p: &Profile, password: &str) -> Result<(), String> {
+    let label = format!("Desktop login for {}", p.name);
+    libsecret::password_store_sync(
+        Some(&desktop_schema()),
+        HashMap::from([("id", p.id.as_str())]),
+        Some(libsecret::COLLECTION_DEFAULT),
+        &label,
+        password,
+        gtk::gio::Cancellable::NONE,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn clear_desktop_password(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    if let Err(err) = libsecret::password_clear_sync(Some(&desktop_schema()), HashMap::from([("id", id)]), gtk::gio::Cancellable::NONE) {
+        eprintln!("keyring clear failed: {err}");
+    }
+}
+
+/// The username (None to type the password only) and password to type
+/// into the remote desktop's login screen. May read a password manager,
+/// which can wait for an unlock: call it off the main thread.
+pub fn resolve_desktop(p: &Profile) -> Result<(Option<String>, String), String> {
+    let (user, password) = match &p.desktop_login {
+        DesktopLogin::None => {
+            return Err("This connection has no desktop login. Add one in Edit Connection › General.".into());
+        }
+        DesktopLogin::Own => {
+            let password = desktop_password(&p.id).ok_or_else(|| {
+                "No desktop password is saved for this connection. Enter it in Edit Connection › General.".to_string()
+            })?;
+            (p.desktop_user.clone(), password)
+        }
+        DesktopLogin::Manager(reference) => {
+            let (user, password) = crate::managers::read_login(reference)?;
+            (user.unwrap_or_else(|| p.desktop_user.clone()), password)
+        }
+    };
+    if p.desktop_password_only {
+        return Ok((None, password));
+    }
+    // Login screens such as GNOME's want a plain username, not DOMAIN\user.
+    let user = user.rsplit('\\').next().unwrap_or_default().trim().to_string();
+    if user.is_empty() {
+        return Err("The desktop login has no username. Add one in Edit Connection › General, or turn on “Type the Password Only”.".into());
+    }
+    Ok((Some(user), password))
 }
 
 #[cfg(test)]

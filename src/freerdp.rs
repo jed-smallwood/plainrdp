@@ -25,6 +25,8 @@ const X11: &[&str] = &["xfreerdp3", "xfreerdp"];
 pub enum Kind {
     Sdl,
     X11,
+    /// PlainRDP's own helper, drawing into a tab.
+    Embedded,
 }
 
 impl Kind {
@@ -32,6 +34,7 @@ impl Kind {
         match self {
             Kind::Sdl => "Right Shift+Enter",
             Kind::X11 => "Ctrl+Alt+Enter",
+            Kind::Embedded => "F11",
         }
     }
 }
@@ -108,6 +111,11 @@ pub fn build_args(
     }
 
     match p.screen {
+        // A tab is sized like a window, whatever the mode.
+        _ if kind == Kind::Embedded => {
+            let (w, h) = p.size.unwrap_or(auto_size);
+            args.push(format!("/size:{}x{}", w.max(200) & !1, h.max(200)));
+        }
         ScreenMode::Window => {
             let (w, h) = p.size.unwrap_or(auto_size);
             args.push(format!("/size:{w}x{h}"));
@@ -123,7 +131,9 @@ pub fn build_args(
     // session ("monitor layout PDU before ... capabilities"). Without
     // dynamic resolution it doesn't send it.
     let sdl_multimon = kind == Kind::Sdl && p.screen == ScreenMode::AllMonitors;
-    if p.dynamic_resolution && !sdl_multimon {
+    // A tab of a fixed size keeps it.
+    let fixed_tab = kind == Kind::Embedded && p.size.is_some();
+    if p.dynamic_resolution && !sdl_multimon && !fixed_tab {
         args.push("+dynamic-resolution".into());
     }
     if p.connection_bar && kind == Kind::X11 {
@@ -171,6 +181,7 @@ pub fn build_args(
         // xfreerdp asks on the terminal, which a desktop launch doesn't have.
         // Trust-on-first-use still refuses a certificate that has changed.
         CertPolicy::Ask if kind == Kind::X11 => args.push("/cert:tofu".into()),
+        // SDL and the embedded helper ask in a dialog.
         CertPolicy::Ask => {}
         CertPolicy::TrustFirstUse => args.push("/cert:tofu".into()),
         CertPolicy::Ignore => args.push("/cert:ignore".into()),
@@ -200,7 +211,7 @@ pub fn build_args(
 }
 
 /// How a session ended, in terms the UI can act on.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Ending {
     /// Closed normally; nothing to say.
     Normal,
@@ -211,15 +222,12 @@ pub enum Ending {
         message: String,
         /// The credentials were rejected; offer to re-enter the password.
         auth: bool,
-        log: String,
     },
 }
 
-fn error(title: &str, message: String, auth: bool, log: &str) -> Ending {
-    // Keep the end of the log, which is where the reason is.
-    let lines: Vec<&str> = log.lines().collect();
-    let tail = lines[lines.len().saturating_sub(40)..].join("\n");
-    Ending::Error { title: title.into(), message, auth, log: tail }
+/// The log is in the session's log file, which Show Log opens.
+fn error(title: &str, message: String, auth: bool, _log: &str) -> Ending {
+    Ending::Error { title: title.into(), message, auth }
 }
 
 /// How the FreeRDP process ended.
@@ -299,6 +307,83 @@ pub fn classify(exit: Exit, log: &str, host: &str) -> Ending {
         _ if auth_in_log => error("Sign-in Failed", "The username or password is incorrect.".into(), true, log),
         _ => error("Connection Failed", format!("FreeRDP stopped with exit code {code}."), false, log),
     }
+}
+
+/// Maps how an embedded session ended to an Ending. `error_name` is FreeRDP's last error (e.g.
+/// "ERRCONNECT_LOGON_FAILURE"), `info_name` the server's disconnect reason
+/// (e.g. "ERRINFO_LOGOFF_BY_USER"), `log` the session log.
+pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str) -> Ending {
+    let has = |needles: &[&str]| needles.iter().any(|n| error_name.contains(n));
+    let notice = |s: &str| Ending::Notice(s.to_string());
+    let err = |title: &str, message: String, auth: bool| error(title, message, auth, log);
+
+    if has(&["LOGON_TYPE_NOT_GRANTED"]) {
+        return err("Access Denied", "This account isn't allowed to sign in to this computer.".into(), false);
+    }
+    if has(&["LOGON_FAILURE", "WRONG_PASSWORD", "AUTHENTICATION_FAILED"])
+        || (error_name.is_empty() && log.contains("STATUS_LOGON_FAILURE"))
+    {
+        return err("Sign-in Failed", "The username or password is incorrect.".into(), true);
+    }
+    if has(&["ACCOUNT_LOCKED_OUT"]) {
+        return err("Account Locked", "This account has been locked out.".into(), false);
+    }
+    if has(&["ACCOUNT_DISABLED"]) {
+        return err("Account Disabled", "This account has been disabled.".into(), false);
+    }
+    if has(&["ACCOUNT_EXPIRED"]) {
+        return err("Account Expired", "This account has expired.".into(), false);
+    }
+    if has(&["PASSWORD_EXPIRED", "PASSWORD_MUST_CHANGE", "PASSWORD_CERTAINLY_EXPIRED"]) {
+        return err("Password Expired", "The password has expired and must be changed before signing in.".into(), false);
+    }
+    if has(&["ACCOUNT_RESTRICTION", "INSUFFICIENT_PRIVILEGES", "ACCESS_DENIED"]) {
+        return err("Access Denied", "This account doesn't have permission to sign in remotely.".into(), false);
+    }
+    if has(&["DNS_NAME_NOT_FOUND", "DNS_ERROR"]) {
+        return err(
+            "Computer Not Found",
+            format!("Couldn't find a computer named “{host}”. Check the name and your network connection."),
+            false,
+        );
+    }
+    if has(&["TLS_CONNECT_FAILED", "SECURITY_NEGO_CONNECT_FAILED"]) {
+        return err("Secure Connection Failed", format!("Couldn't set up an encrypted connection to {host}."), false);
+    }
+    if has(&["CONNECT_TRANSPORT_FAILED", "CONNECT_FAILED", "CONNECT_CANCELLED_BY_SERVER", "POST_CONNECT_FAILED_NO_SERVER", "CONNECT_TIMEOUT"]) {
+        return err(
+            "Couldn't Connect",
+            format!("{host} didn't respond. Make sure it's turned on, Remote Desktop is enabled, and the address is correct."),
+            false,
+        );
+    }
+    if has(&["CONNECT_CANCELLED"]) {
+        return Ending::Normal;
+    }
+    if has(&["KDC_UNREACHABLE"]) {
+        return err("Couldn't Sign In", "The Kerberos server couldn't be reached.".into(), false);
+    }
+
+    // No local error: look at why the server ended the session.
+    let info = |needles: &[&str]| needles.iter().any(|n| info_name.contains(n));
+    if error_name.is_empty() || error_name.contains("SUCCESS") {
+        return if info(&["LOGOFF_BY_USER", "RPC_INITIATED_LOGOFF"]) {
+            notice("Signed out of the remote computer")
+        } else if info_name.is_empty() || info(&["ERRINFO_SUCCESS", "ERRINFO_NONE", "RPC_INITIATED_DISCONNECT_BY_USER"]) {
+            Ending::Normal
+        } else if info(&["IDLE_TIMEOUT"]) {
+            notice("Disconnected after being idle")
+        } else if info(&["LOGON_TIMEOUT"]) {
+            notice("Disconnected: sign-in took too long")
+        } else if info(&["DISCONNECTED_BY_OTHERCONNECTION"]) {
+            notice("Disconnected: the session was opened from somewhere else")
+        } else if info(&["RPC_INITIATED_DISCONNECT"]) {
+            notice("The remote computer ended the session")
+        } else {
+            notice(&format!("The session ended ({info_name})"))
+        };
+    }
+    err("Connection Failed", format!("FreeRDP reported {error_name}."), false)
 }
 
 /// Where the output of the last session for a connection is kept.
@@ -454,6 +539,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builds_embedded_arguments() {
+        let p = Profile { host: "pc".into(), screen: ScreenMode::AllMonitors, connection_bar: true, ..Default::default() };
+        let args = build_args(&p, Kind::Embedded, None, (1281, 801)).unwrap();
+        assert!(args.contains(&"/size:1280x801".to_string()), "{args:?}");
+        assert!(args.contains(&"+dynamic-resolution".to_string()));
+        assert!(!args.iter().any(|a| a == "/f" || a == "/multimon" || a.starts_with("/floatbar") || a.starts_with("/cert")));
+        let fixed = Profile { size: Some((1024, 768)), ..p };
+        let args = build_args(&fixed, Kind::Embedded, None, (1, 1)).unwrap();
+        assert!(args.contains(&"/size:1024x768".to_string()));
+        assert!(!args.contains(&"+dynamic-resolution".to_string()));
+    }
+
+    #[test]
+    fn classifies_embedded_endings() {
+        let c = |e: &str, i: &str| classify_names(e, i, "", "h");
+        assert!(matches!(c("ERRCONNECT_LOGON_FAILURE", ""), Ending::Error { auth: true, .. }));
+        assert!(matches!(c("ERRCONNECT_DNS_NAME_NOT_FOUND", ""), Ending::Error { ref title, .. } if title == "Computer Not Found"));
+        assert!(matches!(c("ERRCONNECT_CONNECT_FAILED", ""), Ending::Error { ref title, .. } if title == "Couldn't Connect"));
+        assert!(matches!(c("ERRCONNECT_SUCCESS", "ERRINFO_SUCCESS"), Ending::Normal));
+        assert!(matches!(c("", "ERRINFO_LOGOFF_BY_USER"), Ending::Notice(_)));
+        assert!(matches!(c("", "ERRINFO_IDLE_TIMEOUT"), Ending::Notice(_)));
+        assert!(matches!(c("ERRCONNECT_SOMETHING_NEW", ""), Ending::Error { auth: false, .. }));
+    }
 
     #[test]
     fn builds_arguments() {
