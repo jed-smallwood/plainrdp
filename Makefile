@@ -19,13 +19,20 @@ install-files:
 		install -Dm644 data/icons/hicolor/$${size}x$${size}/apps/$(APP_ID).png \
 			$(DESTDIR)$(PREFIX)/share/icons/hicolor/$${size}x$${size}/apps/$(APP_ID).png; \
 	done
+	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg \
+		$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg \
+		$(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 
 uninstall:
 	rm -f $(PREFIX)/bin/plainrdp $(PREFIX)/share/applications/$(APP_ID).desktop
 	rm -f $(PREFIX)/share/metainfo/$(APP_ID).metainfo.xml
 	rm -f $(PREFIX)/share/icons/hicolor/*/apps/$(APP_ID).png
+	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/$(APP_ID).svg
+	rm -f $(PREFIX)/share/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 
-# Regenerate the icon set from an image: make icon SRC=~/Pictures/icon.png
+# Regenerate the 48 px and larger icons: make icon SRC=~/Pictures/icon.png
+# The 16 and 32 px icons are simplified artwork, so they are left alone.
 icon:
 	python3 -I tools/make-icon.py "$(SRC)"
 

@@ -3,7 +3,7 @@ name = "plainrdp"
 version = "0.4.1"
 edition = "2024"
 rust-version = "1.92"
-description = "A simple remote desktop client for Linux, built on FreeRDP"
+description = "Remote desktop for Linux"
 license = "MIT"
 repository = "https://github.com/jed-smallwood/plainrdp"
 

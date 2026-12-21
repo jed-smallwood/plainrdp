@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.jed_smallwood.PlainRDP</id>
   <name>PlainRDP</name>
-  <summary>Simple remote desktop client built on FreeRDP</summary>
+  <summary>Remote desktop for Linux</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <developer id="io.github.jed_smallwood">
@@ -10,10 +10,10 @@
   </developer>
   <description>
     <p>
-      PlainRDP connects to Windows and other RDP computers. Type a computer
-      name and connect, or save connections and open them with one click.
-      FreeRDP does the remote desktop work, so you get its full protocol
-      support.
+      Connect to a remote desktop from GNOME. Type a computer name to start,
+      save the connections you use often, and switch between sessions in tabs.
+      PlainRDP works with Windows and other RDP computers, and uses FreeRDP
+      for the connection.
     </p>
     <ul>
       <li>Quick Connect and a list of saved connections</li>
@@ -45,6 +45,10 @@
     <category>Network</category>
     <category>RemoteAccess</category>
   </categories>
+  <branding>
+    <color type="primary" scheme_preference="light">#75BDFF</color>
+    <color type="primary" scheme_preference="dark">#152742</color>
+  </branding>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.4.1" date="2026-12-21">

@@ -6,7 +6,7 @@ development packages (see [Build from source](README.md#build-from-source)).
 ```sh
 cargo run              # run from the source tree
 cargo test             # .rdp parsing, argument building, exit-code mapping
-make icon SRC=img.png  # regenerate the icon set from a square image
+make icon SRC=img.png  # regenerate the 48 px and larger icons from a square image
 ```
 
 | File                | What it does                                         |
@@ -50,6 +50,29 @@ Each embedded session runs libfreerdp in a child process (`plainrdp
 --session`), so a crash in one ends only that session. The two talk in JSON
 lines over the child's stdin and stdout (`src/rdp/ipc.rs`), and the child puts
 the desktop in shared memory for the app to draw.
+
+## Branding
+
+Write **PlainRDP** as one word, and `plainrdp` for the command. The short
+description is "Remote desktop for Linux".
+
+| Color | Hex       | Use                                                |
+| ----- | --------- | -------------------------------------------------- |
+| Navy  | `#152742` | "Plain" on light pages, dark backgrounds, monitor frame |
+| Blue  | `#1262DE` | "RDP" and the display on light pages               |
+| Sky   | `#75BDFF` | "RDP" and the display on dark pages                |
+| Gold  | `#FFBD38` | Small accents only: the pointer's fold, the "i" dot |
+| White | `#FFFFFF` | Pointer, and lettering on dark backgrounds         |
+
+- The logos in `docs/branding/` are for light and dark pages. Leave at least
+  the width of the capital P around them, and under 144 px wide use the app
+  icon instead.
+- `data/logo/` has the same logos as 360 × 80 PNGs, built into the app for the
+  Overview, which shows one in its corner.
+- The app icon stays square, with its transparent margin and no added frame.
+  Its master is the scalable SVG in `data/icons/hicolor/scalable/apps/`. The
+  16 and 32 px PNGs are simplified by hand, so `make icon` leaves them alone.
+- The app itself keeps the system font.
 
 ## Branches and pull requests
 

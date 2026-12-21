@@ -23,10 +23,10 @@ Depends: ${shlibs:Depends},
 Recommends: freerdp3-sdl | freerdp3-x11,
             fuse3,
             gnome-keyring | kwalletmanager
-Description: simple remote desktop client built on FreeRDP
- PlainRDP is a GTK 4 / libadwaita front end for FreeRDP, in the spirit of
- Windows' Remote Desktop Connection. Type a computer name and connect, or
- save connections and open them with one click.
+Description: remote desktop for Linux
+ Connect to a remote desktop from GNOME. Type a computer name to start, save
+ the connections you use often, and switch between sessions in tabs. PlainRDP
+ uses FreeRDP for the connection.
  .
  Connections are stored as Windows-compatible .rdp files, passwords are kept
  in the desktop keyring, and FreeRDP's errors are turned into clear messages.
