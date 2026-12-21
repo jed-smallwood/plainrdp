@@ -545,6 +545,7 @@ impl Window {
             }
             Event::Auth { reason, username, domain } => self.ask_sign_in(&key, &p, reason, &username, &domain),
             Event::RemoteClipboard { text } => self.remote_clipboard(&key, text),
+            Event::RemoteFiles { paths } => self.remote_files(&key, &paths),
             Event::TypeRefused { count } => {
                 if let Some(tab) = self.tabs.borrow_mut().get_mut(&key) {
                     tab.type_refused = true;
@@ -854,13 +855,27 @@ impl Window {
             return;
         }
         let formats = clipboard.formats();
+        let weak = Rc::downgrade(&session);
+        // Files, from a file manager: the session can paste them.
+        if formats.contains_type(gdk::FileList::static_type()) {
+            clipboard.read_value_async(gdk::FileList::static_type(), glib::Priority::DEFAULT, gio::Cancellable::NONE, move |result| {
+                let (Some(session), Ok(value)) = (weak.upgrade(), result) else { return };
+                let Ok(list) = value.get::<gdk::FileList>() else { return };
+                let uris: Vec<String> = list.files().iter().filter(|f| f.path().is_some()).map(|f| f.uri().to_string()).collect();
+                if uris.is_empty() {
+                    return;
+                }
+                let files = uris.iter().map(|u| format!("{u}\r\n")).collect::<String>();
+                session.send(&ToHelper::Clipboard { text: None, png: None, files: Some(files) });
+            });
+            return;
+        }
         if !formats.contain_mime_type("text/plain;charset=utf-8") && !formats.contain_mime_type("text/plain") {
             return;
         }
-        let weak = Rc::downgrade(&session);
         clipboard.read_text_async(gio::Cancellable::NONE, move |result| {
             let (Some(session), Ok(Some(text))) = (weak.upgrade(), result) else { return };
-            session.send(&ToHelper::Clipboard { text: Some(text.to_string()), png: None });
+            session.send(&ToHelper::Clipboard { text: Some(text.to_string()), png: None, files: None });
         });
     }
 
@@ -869,6 +884,29 @@ impl Window {
         if let (true, Some(text)) = (allowed, text) {
             *self.clip_owner.borrow_mut() = Some(key.to_string());
             self.window.clipboard().set_text(&text);
+        }
+    }
+
+    /// Files copied in the session go on the local clipboard as files, so a
+    /// file manager pastes them. They're read from the server as they're
+    /// pasted, so only while the session lasts.
+    fn remote_files(self: &Rc<Self>, key: &str, paths: &[std::path::PathBuf]) {
+        let allowed = self.clipboard_session().is_some_and(|(k, _)| k == key);
+        if !allowed || paths.is_empty() {
+            return;
+        }
+        *self.clip_owner.borrow_mut() = Some(key.to_string());
+        let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+        let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
+        let list = gdk::FileList::from_array(&files);
+        // GNOME's file managers also look for this, to tell a copy from a cut.
+        let gnome = format!("copy\n{}", uris.join("\n"));
+        let provider = gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_value(&list.to_value()),
+            gdk::ContentProvider::for_bytes("x-special/gnome-copied-files", &glib::Bytes::from_owned(gnome.into_bytes())),
+        ]);
+        if let Err(e) = self.window.clipboard().set_content(Some(&provider)) {
+            eprintln!("plainrdp: couldn't put the copied files on the clipboard: {e}");
         }
     }
 }

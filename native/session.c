@@ -4,7 +4,7 @@
  * One helper process runs one RDP session, so a crash in FreeRDP only ends
  * that session. This file drives libfreerdp: it connects, runs the event
  * loop, renders with FreeRDP's GDI into a BGRX framebuffer, and reports
- * frames, pointer shapes, prompts and clipboard text and pictures to the Rust side
+ * frames, pointer shapes, prompts and clipboard text, pictures and files to the Rust side
  * through the callbacks in PrCallbacks. Input from the app arrives on the
  * Rust side, which calls pr_poll's callback on this thread to feed it in.
  */
@@ -22,6 +22,7 @@
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
+#include <freerdp/client/client_cliprdr_file.h>
 #include <freerdp/client/disp.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/disp.h>
@@ -31,7 +32,9 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/graphics.h>
 #include <freerdp/input.h>
+#include <freerdp/utils/cliprdr_utils.h>
 
+#include <winpr/clipboard.h>
 #include <winpr/input.h>
 #include <winpr/string.h>
 #include <winpr/synch.h>
@@ -65,6 +68,10 @@ typedef struct
 	 * clipboard channel's thread. */
 	void (*remote_clipboard)(void* user, const char* utf8, const uint8_t* png, size_t png_len);
 	void (*connected)(void* user);
+	/* Files were copied in the remote session: a text/uri-list of where they
+	 * can be read here (FreeRDP's FUSE folder). Called on the clipboard
+	 * channel's thread. */
+	void (*remote_files)(void* user, const char* uri_list);
 } PrCallbacks;
 
 typedef struct
@@ -91,13 +98,21 @@ typedef struct
 	CRITICAL_SECTION clip_lock;
 	BOOL clip_lock_ready;
 	char* local_text; /* UTF-8, CRLF line ends */
+	char* local_files; /* text/uri-list */
 	BYTE* local_png;
 	size_t local_png_len;
 	BYTE* local_dib; /* local_png as CF_DIB, made when first asked for */
 	size_t local_dib_len;
+	/* Files: FreeRDP serves local files to the server and shows the
+	 * server's in a FUSE folder; WinPR's clipboard converts between file
+	 * lists and URIs. Channel thread only, once made. */
+	CliprdrFileContext* files;
+	wClipboard* system;
+	UINT32 format_files; /* FileGroupDescriptorW, as announced */
+	UINT32 format_uri_list;
 	/* A remote copy being fetched, one format at a time (channel thread only). */
-	UINT32 fetch_ids[2];
-	int fetch_kinds[2];
+	UINT32 fetch_ids[3];
+	int fetch_kinds[3];
 	size_t fetch_count, fetch_next;
 	BOOL fetch_waiting; /* a request is out */
 	BOOL fetch_stale;   /* ...and its answer belongs to an older copy */
@@ -105,6 +120,7 @@ typedef struct
 	char* remote_text;
 	BYTE* remote_png;
 	size_t remote_png_len;
+	char* remote_files;
 
 	UINT64 next_pointer_id;
 } PrContext;
@@ -338,16 +354,31 @@ enum
 {
 	PR_FETCH_TEXT,
 	PR_FETCH_PNG,
-	PR_FETCH_DIB
+	PR_FETCH_DIB,
+	PR_FETCH_FILES
 };
+
+/* The channel's custom pointer is FreeRDP's file context once that's set
+ * up, so the clipboard callbacks find the session here: one helper
+ * process runs one session. */
+static PrContext* pr_clip_session;
+
+static PrContext* pr_clip_pc(CliprdrClientContext* clip)
+{
+	WINPR_UNUSED(clip);
+	return pr_clip_session;
+}
 
 static UINT pr_clip_send_format_list(PrContext* pc)
 {
 	if (!pc->clip || !pc->clip_ready)
 		return CHANNEL_RC_OK;
-	CLIPRDR_FORMAT formats[3] = { 0 };
+	CLIPRDR_FORMAT formats[4] = { 0 };
 	UINT32 n = 0;
 	EnterCriticalSection(&pc->clip_lock);
+	if (pc->local_files && pc->files && pc->format_files)
+		formats[n++] =
+		    (CLIPRDR_FORMAT){ .formatId = pc->format_files, .formatName = "FileGroupDescriptorW" };
 	if (pc->local_text)
 		formats[n++] = (CLIPRDR_FORMAT){ .formatId = CF_UNICODETEXT, .formatName = NULL };
 	if (pc->local_png)
@@ -360,6 +391,12 @@ static UINT pr_clip_send_format_list(PrContext* pc)
 	list.common.msgType = CB_FORMAT_LIST;
 	list.numFormats = n;
 	list.formats = formats;
+	if (pc->files)
+	{
+		UINT rc = cliprdr_file_context_notify_new_client_format_list(pc->files);
+		if (rc != CHANNEL_RC_OK)
+			return rc;
+	}
 	return pc->clip->ClientFormatList(pc->clip, &list);
 }
 
@@ -403,8 +440,12 @@ static UINT pr_clip_fetch_next(PrContext* pc, CliprdrClientContext* clip)
 		pc->fetch_waiting = TRUE;
 		return clip->ClientFormatDataRequest(clip, &request);
 	}
-	if (pc->fetch_new && (pc->remote_text || pc->remote_png) && pc->cb.remote_clipboard)
+	if (pc->remote_files && pc->cb.remote_files)
+		pc->cb.remote_files(pc->cb.user, pc->remote_files);
+	else if (pc->fetch_new && (pc->remote_text || pc->remote_png) && pc->cb.remote_clipboard)
 		pc->cb.remote_clipboard(pc->cb.user, pc->remote_text, pc->remote_png, pc->remote_png_len);
+	free(pc->remote_files);
+	pc->remote_files = NULL;
 	free(pc->remote_text);
 	pc->remote_text = NULL;
 	free(pc->remote_png);
@@ -417,12 +458,13 @@ static UINT pr_clip_fetch_next(PrContext* pc, CliprdrClientContext* clip)
 static UINT pr_clip_monitor_ready(CliprdrClientContext* clip, const CLIPRDR_MONITOR_READY* ready)
 {
 	WINPR_UNUSED(ready);
-	PrContext* pc = (PrContext*)clip->custom;
+	PrContext* pc = pr_clip_pc(clip);
 	CLIPRDR_GENERAL_CAPABILITY_SET general = { 0 };
 	general.capabilitySetType = CB_CAPSTYPE_GENERAL;
 	general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
 	general.version = CB_CAPS_VERSION_2;
-	general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+	general.generalFlags =
+	    CB_USE_LONG_FORMAT_NAMES | (pc->files ? cliprdr_file_context_current_flags(pc->files) : 0);
 	CLIPRDR_CAPABILITIES caps = { 0 };
 	caps.cCapabilitiesSets = 1;
 	caps.capabilitySets = (CLIPRDR_CAPABILITY_SET*)&general;
@@ -433,10 +475,25 @@ static UINT pr_clip_monitor_ready(CliprdrClientContext* clip, const CLIPRDR_MONI
 	return pr_clip_send_format_list(pc);
 }
 
+/* The server's flags say whether it streams files (needed before ours are
+ * sent in reply to Monitor Ready). */
 static UINT pr_clip_server_caps(CliprdrClientContext* clip, const CLIPRDR_CAPABILITIES* caps)
 {
-	WINPR_UNUSED(clip);
-	WINPR_UNUSED(caps);
+	PrContext* pc = pr_clip_pc(clip);
+	if (!pc->files)
+		return CHANNEL_RC_OK;
+	UINT32 flags = 0;
+	const BYTE* p = (const BYTE*)caps->capabilitySets;
+	for (UINT32 i = 0; p && i < caps->cCapabilitiesSets; i++)
+	{
+		const CLIPRDR_CAPABILITY_SET* set = (const CLIPRDR_CAPABILITY_SET*)p;
+		if (set->capabilitySetType == CB_CAPSTYPE_GENERAL)
+			flags = ((const CLIPRDR_GENERAL_CAPABILITY_SET*)set)->generalFlags;
+		if (set->capabilitySetLength == 0)
+			break;
+		p += set->capabilitySetLength;
+	}
+	(void)cliprdr_file_context_remote_set_flags(pc->files, flags);
 	return CHANNEL_RC_OK;
 }
 
@@ -449,10 +506,18 @@ static UINT pr_clip_server_format_list(CliprdrClientContext* clip, const CLIPRDR
 	if (rc != CHANNEL_RC_OK)
 		return rc;
 
-	/* Fetch the text, then the best picture: PNG, else a Windows bitmap. */
-	PrContext* pc = (PrContext*)clip->custom;
+	/* Files, if any, are the copy. Otherwise fetch the text, then the best
+	 * picture: PNG, else a Windows bitmap. */
+	PrContext* pc = pr_clip_pc(clip);
+	if (pc->files)
+	{
+		rc = cliprdr_file_context_notify_new_server_format_list(pc->files);
+		if (rc != CHANNEL_RC_OK)
+			return rc;
+		(void)cliprdr_file_context_clear(pc->files);
+	}
 	BOOL text = FALSE;
-	UINT32 png = 0, dib = 0, dibv5 = 0;
+	UINT32 png = 0, dib = 0, dibv5 = 0, files = 0;
 	for (UINT32 i = 0; i < list->numFormats; i++)
 	{
 		const CLIPRDR_FORMAT* f = &list->formats[i];
@@ -464,20 +529,31 @@ static UINT pr_clip_server_format_list(CliprdrClientContext* clip, const CLIPRDR
 			dibv5 = CF_DIBV5;
 		else if (f->formatName && strcmp(f->formatName, "PNG") == 0)
 			png = f->formatId;
+		else if (f->formatName && strcmp(f->formatName, "FileGroupDescriptorW") == 0)
+			files = f->formatId;
 	}
+	if (!pc->files || !cliprdr_file_context_has_local_support(pc->files))
+		files = 0;
 	pc->fetch_new = FALSE;
 	free(pc->remote_text);
 	pc->remote_text = NULL;
 	free(pc->remote_png);
 	pc->remote_png = NULL;
 	pc->remote_png_len = 0;
+	free(pc->remote_files);
+	pc->remote_files = NULL;
 	pc->fetch_count = pc->fetch_next = 0;
-	if (text)
+	if (files)
+	{
+		pc->fetch_ids[pc->fetch_count] = files;
+		pc->fetch_kinds[pc->fetch_count++] = PR_FETCH_FILES;
+	}
+	else if (text)
 	{
 		pc->fetch_ids[pc->fetch_count] = CF_UNICODETEXT;
 		pc->fetch_kinds[pc->fetch_count++] = PR_FETCH_TEXT;
 	}
-	if (png || dib || dibv5)
+	if (!files && (png || dib || dibv5))
 	{
 		pc->fetch_ids[pc->fetch_count] = png ? png : dib ? dib : dibv5;
 		pc->fetch_kinds[pc->fetch_count++] = png ? PR_FETCH_PNG : PR_FETCH_DIB;
@@ -502,17 +578,53 @@ static UINT pr_clip_server_format_list_response(CliprdrClientContext* clip,
 	return CHANNEL_RC_OK;
 }
 
+/* The local files as the server's packed file list (FILEDESCRIPTORW
+ * entries), with FreeRDP's file context told which files they are, so it
+ * can serve their contents. Hold clip_lock. NULL if they can't be listed. */
+static BYTE* pr_clip_local_file_list(PrContext* pc, size_t* size)
+{
+	*size = 0;
+	if (!pc->files || !pc->system || !pc->local_files)
+		return NULL;
+	const size_t len = strlen(pc->local_files);
+	if (len > UINT32_MAX || !cliprdr_file_context_update_client_data(pc->files, pc->local_files, len))
+		return NULL;
+	BYTE* out = NULL;
+	UINT32 descriptors_len = 0;
+	FILEDESCRIPTORW* descriptors = NULL;
+	if (ClipboardSetData(pc->system, pc->format_uri_list, pc->local_files, (UINT32)len))
+		descriptors = (FILEDESCRIPTORW*)ClipboardGetData(
+		    pc->system, ClipboardGetFormatId(pc->system, "FileGroupDescriptorW"), &descriptors_len);
+	ClipboardEmpty(pc->system);
+	if (!descriptors)
+		return NULL;
+	UINT32 out_len = 0;
+	const UINT32 flags = cliprdr_file_context_remote_get_flags(pc->files);
+	if (cliprdr_serialize_file_list_ex(flags, descriptors, descriptors_len / sizeof(FILEDESCRIPTORW),
+	                                   &out, &out_len) != CHANNEL_RC_OK)
+	{
+		free(out);
+		out = NULL;
+	}
+	else
+		*size = out_len;
+	free(descriptors);
+	return out;
+}
+
 static UINT pr_clip_server_data_request(CliprdrClientContext* clip,
                                         const CLIPRDR_FORMAT_DATA_REQUEST* request)
 {
-	PrContext* pc = (PrContext*)clip->custom;
+	PrContext* pc = pr_clip_pc(clip);
 	CLIPRDR_FORMAT_DATA_RESPONSE response = { 0 };
 	response.common.msgType = CB_FORMAT_DATA_RESPONSE;
 	void* data = NULL;
 	size_t size = 0;
 
 	EnterCriticalSection(&pc->clip_lock);
-	if (request->requestedFormatId == CF_UNICODETEXT && pc->local_text)
+	if (pc->format_files && request->requestedFormatId == pc->format_files)
+		data = pr_clip_local_file_list(pc, &size);
+	else if (request->requestedFormatId == CF_UNICODETEXT && pc->local_text)
 	{
 		size_t len = 0;
 		data = ConvertUtf8ToWCharAlloc(pc->local_text, &len);
@@ -556,7 +668,7 @@ static UINT pr_clip_server_data_request(CliprdrClientContext* clip,
 static UINT pr_clip_server_data_response(CliprdrClientContext* clip,
                                          const CLIPRDR_FORMAT_DATA_RESPONSE* response)
 {
-	PrContext* pc = (PrContext*)clip->custom;
+	PrContext* pc = pr_clip_pc(clip);
 	if (!pc->fetch_waiting)
 		return CHANNEL_RC_OK;
 	pc->fetch_waiting = FALSE;
@@ -573,7 +685,26 @@ static UINT pr_clip_server_data_response(CliprdrClientContext* clip,
 	if ((response->common.msgFlags & CB_RESPONSE_FAIL) || !data || size == 0)
 		return pr_clip_fetch_next(pc, clip);
 
-	if (kind == PR_FETCH_TEXT)
+	if (kind == PR_FETCH_FILES)
+	{
+		/* FreeRDP lists the files in its FUSE folder; WinPR gives their URIs. */
+		if (size <= UINT32_MAX &&
+		    cliprdr_file_context_update_server_data(pc->files, pc->system, data, size) &&
+		    ClipboardSetData(pc->system, pc->format_files, data, (UINT32)size))
+		{
+			UINT32 len = 0;
+			char* uris = (char*)ClipboardGetData(pc->system, pc->format_uri_list, &len);
+			if (uris)
+			{
+				pc->remote_files = calloc(1, (size_t)len + 1);
+				if (pc->remote_files)
+					memcpy(pc->remote_files, uris, len);
+				free(uris);
+			}
+		}
+		ClipboardEmpty(pc->system);
+	}
+	else if (kind == PR_FETCH_TEXT)
 	{
 		size_t wlen = size / sizeof(WCHAR);
 		const WCHAR* wide = (const WCHAR*)data;
@@ -642,6 +773,7 @@ static UINT pr_clip_server_data_response(CliprdrClientContext* clip,
 
 static void pr_clip_init(PrContext* pc, CliprdrClientContext* clip)
 {
+	pr_clip_session = pc;
 	pc->clip = clip;
 	clip->custom = pc;
 	clip->MonitorReady = pr_clip_monitor_ready;
@@ -650,6 +782,31 @@ static void pr_clip_init(PrContext* pc, CliprdrClientContext* clip)
 	clip->ServerFormatListResponse = pr_clip_server_format_list_response;
 	clip->ServerFormatDataRequest = pr_clip_server_data_request;
 	clip->ServerFormatDataResponse = pr_clip_server_data_response;
+
+	/* Files: made once, when the channel first opens. Without them, the
+	 * clipboard still carries text and pictures. */
+	if (!pc->system)
+	{
+		pc->system = ClipboardCreate();
+		if (pc->system)
+		{
+			pc->format_files = ClipboardRegisterFormat(pc->system, "FileGroupDescriptorW");
+			pc->format_uri_list = ClipboardRegisterFormat(pc->system, "text/uri-list");
+		}
+	}
+	if (!pc->files && pc->system)
+	{
+		pc->files = cliprdr_file_context_new(pc);
+		if (pc->files)
+			(void)cliprdr_file_context_set_locally_available(pc->files, TRUE);
+	}
+	if (pc->files && !cliprdr_file_context_init(pc->files, clip))
+	{
+		/* Text and pictures only. */
+		cliprdr_file_context_free(pc->files);
+		pc->files = NULL;
+		clip->custom = pc;
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -675,6 +832,8 @@ static void pr_on_channel_disconnected(void* context, const ChannelDisconnectedE
 	PrContext* pc = (PrContext*)context;
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) == 0)
 	{
+		if (pc->files)
+			(void)cliprdr_file_context_uninit(pc->files, (CliprdrClientContext*)e->pInterface);
 		pc->clip = NULL;
 		pc->clip_ready = FALSE;
 		pc->fetch_waiting = pc->fetch_stale = FALSE;
@@ -822,6 +981,18 @@ static void pr_client_free(freerdp* instance, rdpContext* context)
 	pc->remote_text = NULL;
 	free(pc->remote_png);
 	pc->remote_png = NULL;
+	free(pc->remote_files);
+	pc->remote_files = NULL;
+	free(pc->local_files);
+	pc->local_files = NULL;
+	if (pc->files)
+		cliprdr_file_context_free(pc->files);
+	pc->files = NULL;
+	if (pc->system)
+		ClipboardDestroy(pc->system);
+	pc->system = NULL;
+	if (pr_clip_session == pc)
+		pr_clip_session = NULL;
 	if (pc->clip_lock_ready)
 		DeleteCriticalSection(&pc->clip_lock);
 	pc->clip_lock_ready = FALSE;
@@ -988,8 +1159,12 @@ void pr_resize(PrContext* pc, uint32_t width, uint32_t height, uint32_t scale)
 
 /* Offers what the local clipboard holds to the remote session: text (UTF-8, LF
  * ends) and/or a PNG picture. Either may be NULL. */
-void pr_set_local_clipboard(PrContext* pc, const char* utf8, const uint8_t* png, size_t png_len)
+/* What the local clipboard holds: text (UTF-8), a picture (PNG) and files
+ * (a text/uri-list of file:// URIs). Any may be NULL. */
+void pr_set_local_clipboard(PrContext* pc, const char* utf8, const uint8_t* png, size_t png_len,
+                            const char* uri_list)
 {
+	char* files = (uri_list && *uri_list) ? _strdup(uri_list) : NULL;
 	char* text = NULL;
 	if (utf8 && *utf8)
 	{
@@ -1027,6 +1202,8 @@ void pr_set_local_clipboard(PrContext* pc, const char* utf8, const uint8_t* png,
 	pc->local_dib = NULL;
 	pc->local_dib_len = 0;
 	pc->local_png_len = picture ? png_len : 0;
+	free(pc->local_files);
+	pc->local_files = files;
 	LeaveCriticalSection(&pc->clip_lock);
 	(void)pr_clip_send_format_list(pc);
 }

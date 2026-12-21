@@ -21,6 +21,7 @@ Architecture: any
 Depends: ${shlibs:Depends},
          ${misc:Depends}
 Recommends: freerdp3-sdl | freerdp3-x11,
+            fuse3,
             gnome-keyring | kwalletmanager
 Description: simple remote desktop client built on FreeRDP
  PlainRDP is a GTK 4 / libadwaita front end for FreeRDP, in the spirit of

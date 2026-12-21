@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,10 @@ pub enum Event {
     },
     RemoteClipboard {
         text: Option<String>,
+    },
+    /// Files copied in the session: where they can be read here.
+    RemoteFiles {
+        paths: Vec<PathBuf>,
     },
     /// A desktop login wasn't typed: `count` characters can't be.
     TypeRefused {
@@ -369,6 +373,7 @@ impl Embedded {
             }
             FromHelper::Auth { reason, username, domain } => (self.on_event)(Event::Auth { reason, username, domain }),
             FromHelper::RemoteClipboard { text, png: _ } => (self.on_event)(Event::RemoteClipboard { text }),
+            FromHelper::RemoteFiles { uris } => (self.on_event)(Event::RemoteFiles { paths: uri_list_paths(&uris) }),
             FromHelper::TypeRefused { count } => (self.on_event)(Event::TypeRefused { count }),
             FromHelper::Ended { error, info } => {
                 if !self.ended.replace(true) {
@@ -698,10 +703,21 @@ impl Embedded {
 }
 
 impl Drop for Embedded {
+    /// Ends the helper as `disconnect` does, so FreeRDP can clean up after
+    /// itself, and kills it only if it's still there a few seconds later.
     fn drop(&mut self) {
-        if !self.exited.get() {
-            self.process.force_exit();
+        if self.exited.get() {
+            return;
         }
+        if let Some(out) = self.stdin.borrow_mut().take() {
+            let _ = out.close(gio::Cancellable::NONE);
+        }
+        let (process, exited) = (self.process.clone(), self.exited.clone());
+        glib::timeout_add_local_once(Duration::from_secs(3), move || {
+            if !exited.get() {
+                process.force_exit();
+            }
+        });
     }
 }
 
@@ -713,6 +729,37 @@ fn widget_point(controller: &gtk::EventControllerLegacy, event: &gdk::Event) -> 
     let (sx, sy) = native.surface_transform();
     let p = native.compute_point(&widget, &gtk::graphene::Point::new((x - sx) as f32, (y - sy) as f32))?;
     Some((p.x() as f64, p.y() as f64))
+}
+
+/// The local paths of a text/uri-list's file:// URIs. FreeRDP escapes only
+/// a few characters (`%` among them), so spaces and the like may be bare.
+fn uri_list_paths(list: &str) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    list.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.strip_prefix("file://"))
+        // file:///path, or file://localhost/path
+        .filter_map(|rest| rest.find('/').map(|i| &rest[i..]))
+        .map(|path| {
+            let bytes = path.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                let hex = |b: u8| (b as char).to_digit(16);
+                if bytes[i] == b'%'
+                    && let (Some(h), Some(l)) = (bytes.get(i + 1).and_then(|&b| hex(b)), bytes.get(i + 2).and_then(|&b| hex(b)))
+                {
+                    out.push((h * 16 + l) as u8);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            PathBuf::from(std::ffi::OsString::from_vec(out))
+        })
+        .collect()
 }
 
 /// Creates (or empties) a file only the user can read.
@@ -727,7 +774,7 @@ fn create_private(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Mapping;
+    use super::{Mapping, PathBuf, uri_list_paths};
 
     /// A Mapping over a Vec; forgotten after use, since Drop would munmap it.
     fn with_frame(pixels: &[u32], width: u32, height: u32, check: impl FnOnce(&Mapping)) {
@@ -767,5 +814,15 @@ mod tests {
         }
         assert!(Mapping::open(pid, &name, 400, 400, 1600).is_none());
         unsafe { libc::shm_unlink(cname.as_ptr()) };
+    }
+
+    #[test]
+    fn reads_freerdp_uri_lists() {
+        let list = "file:///tmp/.1.0x1/4294967296/a b.txt\r\nfile:///tmp/.1.0x1/4294967296/100%25 #1%23\r\n\r\n";
+        assert_eq!(
+            uri_list_paths(list),
+            vec![PathBuf::from("/tmp/.1.0x1/4294967296/a b.txt"), PathBuf::from("/tmp/.1.0x1/4294967296/100% #1#")]
+        );
+        assert_eq!(uri_list_paths("file://localhost/home/x%C3%A4\n# comment\nhttps://example.com/\n"), vec![PathBuf::from("/home/xä")]);
     }
 }

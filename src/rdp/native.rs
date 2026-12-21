@@ -46,11 +46,15 @@ pub struct PrCallbacks {
     /// Text (may be null) and a PNG (may be null) copied in the session.
     pub remote_clipboard: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *const u8, usize)>,
     pub connected: Option<unsafe extern "C" fn(*mut c_void)>,
+    /// Files copied in the session, as a text/uri-list.
+    pub remote_files: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
 }
 
 unsafe extern "C" {
     /// From libfreerdp itself, so it names the library actually loaded.
     pub fn freerdp_get_version_string() -> *const c_char;
+    /// The name FreeRDP files things under, e.g. its folders of copied files.
+    pub fn freerdp_getApplicationDetailsString() -> *const c_char;
     pub fn pr_new(argc: c_int, argv: *mut *mut c_char, cb: *const PrCallbacks) -> *mut PrContext;
     pub fn pr_free(pc: *mut PrContext);
     pub fn pr_wake(pc: *mut PrContext);
@@ -64,7 +68,8 @@ unsafe extern "C" {
     pub fn pr_mouse(pc: *mut PrContext, flags: u16, x: u16, y: u16);
     pub fn pr_mouse_ext(pc: *mut PrContext, flags: u16, x: u16, y: u16);
     pub fn pr_resize(pc: *mut PrContext, width: u32, height: u32, scale: u32);
-    pub fn pr_set_local_clipboard(pc: *mut PrContext, utf8: *const c_char, png: *const u8, png_len: usize);
+    /// Text, a PNG and a text/uri-list of files: each may be null.
+    pub fn pr_set_local_clipboard(pc: *mut PrContext, utf8: *const c_char, png: *const u8, png_len: usize, uri_list: *const c_char);
     /// Types text as key presses, then Return if asked. All or nothing:
     /// returns how many characters it couldn't type (0 when it typed).
     pub fn pr_type_text(pc: *mut PrContext, utf8: *const c_char, press_enter: c_int) -> u32;
