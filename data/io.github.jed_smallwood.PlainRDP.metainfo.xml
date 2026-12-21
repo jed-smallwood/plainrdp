@@ -52,6 +52,7 @@
         <p>Sessions now open in tabs inside PlainRDP, in a redesigned main window:</p>
         <ul>
           <li>The desktop follows the size of its tab, and a tab can move to a window of its own for another monitor or full screen</li>
+          <li>Files and folders can be copied and pasted between your computer and a session in a tab</li>
           <li>An Overview shows every open session in a grid, with an optional background picture</li>
           <li>Saved connections are in a sidebar with avatars, and each connection's page shows its status and errors</li>
           <li>Usernames and passwords can come from 1Password or Proton Pass items</li>
