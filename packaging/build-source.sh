@@ -58,8 +58,10 @@ echo "==> Vendoring Rust dependencies"
 mkdir -p "$work/.cargo"
 (cd "$work" && cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml)
 
+# Launchpad links with GNU ld, which is stricter about library order than the
+# linker rustup's toolchain uses.
 echo "==> Checking that it builds offline from the vendored sources"
-(cd "$work" && CARGO_HOME="$work/.cargo-home-check" cargo build --release --offline --locked --quiet)
+(cd "$work" && RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_HOME="$work/.cargo-home-check" cargo build --release --offline --locked --quiet)
 rm -r -- "$work/target" "$work/.cargo-home-check"
 
 echo "==> Creating plainrdp_$version.orig.tar.xz"
