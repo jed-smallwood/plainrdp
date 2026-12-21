@@ -71,3 +71,17 @@ button.swatch.chosen {
 .overview-veil {
   background-color: color-mix(in srgb, var(--window-bg-color) 50%, transparent);
 }
+
+/* A session's tab has a line along its bottom in the connection's colour
+   (the colours are added with the palette): full on the chosen tab, faded
+   on the others and while the window isn't focused. */
+tabbar tab.connection-line {
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: calc(100% - 20px) 3px;
+}
+
+/* A connection's page shows in place of the tabs: none looks chosen. */
+tabbar.page-shown tab:selected:not(:hover) {
+  background-color: transparent;
+}

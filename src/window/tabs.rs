@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 
 use super::{Window, session_key};
 use crate::credentials;
@@ -38,8 +38,9 @@ pub(super) struct Tab {
     pub type_refused: bool,
 }
 
-/// The widgets of a tab strip and its tabs.
-pub(super) fn tab_area() -> (gtk::Box, adw::TabBar, adw::TabView) {
+/// A tab strip, made to sit in a header bar in place of the title, and
+/// its tabs.
+pub(super) fn tab_area() -> (adw::TabBar, adw::TabView) {
     let view = adw::TabView::builder().vexpand(true).build();
     let menu = gio::Menu::new();
     let first = gio::Menu::new();
@@ -57,11 +58,8 @@ pub(super) fn tab_area() -> (gtk::Box, adw::TabBar, adw::TabView) {
     third.append(Some("_Close Tab"), Some("tab.close"));
     menu.append_section(None, &third);
     view.set_menu_model(Some(&menu));
-    let bar = adw::TabBar::builder().view(&view).autohide(false).build();
-    let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    area.append(&bar);
-    area.append(&view);
-    (area, bar, view)
+    let bar = adw::TabBar::builder().view(&view).autohide(false).hexpand(true).css_classes(["inline"]).build();
+    (bar, view)
 }
 
 impl Window {
@@ -111,6 +109,7 @@ impl Window {
         let weak = Rc::downgrade(self);
         view.connect_n_pages_notify(move |view| {
             let Some(this) = weak.upgrade() else { return };
+            this.queue_tab_lines();
             if view == &this.tab_view {
                 this.update_content();
             } else if view.n_pages() == 0 {
@@ -172,15 +171,78 @@ impl Window {
         view.insert_action_group("tab", Some(&actions));
     }
 
+    /// Colours the line along each session tab's bottom, in every window,
+    /// once the strips have made their tabs.
+    pub(super) fn queue_tab_lines(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(this) = weak.upgrade() else { return };
+            let roots: Vec<gtk::Widget> = this.views.borrow().iter().filter_map(|v| v.root()).map(|r| r.upcast()).collect();
+            for root in roots {
+                this.colour_tab_lines(&root);
+            }
+        });
+    }
+
+    fn colour_tab_lines(&self, widget: &gtk::Widget) {
+        // libadwaita's tab widget, which names its page.
+        if widget.css_name() == "tab" && widget.find_property("page").is_some() {
+            let page = widget.property::<Option<adw::TabPage>>("page");
+            let colour = page.and_then(|p| self.key_of_page(&p)).and_then(|k| self.tab_profile(&k)).map(|p| p.palette_entry().0);
+            for class in widget.css_classes() {
+                if class.starts_with("line-") || class == "connection-line" {
+                    widget.remove_css_class(&class);
+                }
+            }
+            if let Some(colour) = colour {
+                widget.add_css_class("connection-line");
+                widget.add_css_class(&format!("line-{colour}"));
+            }
+            return;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            self.colour_tab_lines(&c);
+            child = c.next_sibling();
+        }
+    }
+
+    /// Clicking the tab that's already chosen, while a connection's page
+    /// shows instead, goes to that tab: the strip alone doesn't say so.
+    pub(super) fn setup_tab_bar(self: &Rc<Self>) {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(self);
+        click.connect_pressed(move |gesture, _, x, y| {
+            let (Some(this), Some(bar)) = (weak.upgrade(), gesture.widget()) else { return };
+            if !on_tab(&bar, x, y) {
+                return;
+            }
+            // After the strip has chosen the tab.
+            glib::idle_add_local_once(move || this.tab_clicked());
+        });
+        self.tab_bar.add_controller(click);
+    }
+
+    fn tab_clicked(self: &Rc<Self>) {
+        if self.content.visible_child_name().as_deref() != Some("home") {
+            return;
+        }
+        let Some(page) = self.tab_view.selected_page() else { return };
+        if page == self.overview_page {
+            self.show_overview();
+        } else if let Some(key) = self.key_of_page(&page) {
+            self.select_key(&key);
+        }
+    }
+
     /// A window of its own holding a tab strip, for tabs moved out of the
     /// main window. Closing it moves its tabs back.
     fn new_tab_window(self: &Rc<Self>, full_screen: bool) -> adw::TabView {
-        let (area, _bar, view) = tab_area();
-        let title = adw::WindowTitle::new("PlainRDP", "");
-        let header = adw::HeaderBar::builder().title_widget(&title).build();
+        let (bar, view) = tab_area();
+        let header = adw::HeaderBar::builder().title_widget(&bar).build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&area));
+        toolbar.set_content(Some(&view));
         // Full screen leaves only the desktop.
         toolbar.set_reveal_top_bars(!full_screen);
         let window = adw::Window::builder()
@@ -194,7 +256,6 @@ impl Window {
         view.connect_selected_page_notify(move |view| {
             let page = view.selected_page();
             let name = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
-            title.set_title(if name.is_empty() { "PlainRDP" } else { &name });
             window_title(view, &name);
         });
         self.setup_view(&view);
@@ -265,11 +326,16 @@ impl Window {
     /// The tab of a connection, made if it has none.
     pub(super) fn ensure_tab(self: &Rc<Self>, p: &Profile) {
         let key = session_key(p);
-        if let Some(tab) = self.tabs.borrow_mut().get_mut(&key) {
+        let mut tabs = self.tabs.borrow_mut();
+        if let Some(tab) = tabs.get_mut(&key) {
             tab.profile = p.clone();
             tab.page.set_title(&p.name);
+            drop(tabs);
+            // Its colour may have changed.
+            self.queue_tab_lines();
             return;
         }
+        drop(tabs);
         let status = adw::Bin::builder().vexpand(true).hexpand(true).build();
         let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&status).build();
         let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
@@ -323,14 +389,18 @@ impl Window {
     /// Shows the tabs when the chosen connection has one in the main
     /// window, else its page.
     pub(super) fn update_content(self: &Rc<Self>) {
-        // The Overview is always there: the strip shows once a session is.
-        let any = self.tab_view.n_pages() > 1;
-        self.tab_bar.set_visible(any);
         let key = self.selected.borrow().clone();
         let in_main = key.as_deref().is_some_and(|k| self.has_tab_in_main(k));
-        // With nothing chosen, the Overview stands in for the empty page.
-        let overview = key.is_none() && any;
-        self.content.set_visible_child_name(if in_main || overview { "tabs" } else { "home" });
+        // With nothing chosen, the Overview.
+        let overview = key.is_none();
+        let tabs = in_main || overview;
+        self.content.set_visible_child_name(if tabs { "tabs" } else { "home" });
+        // A connection's page shows: no tab is the one shown.
+        if tabs {
+            self.tab_bar.remove_css_class("page-shown");
+        } else {
+            self.tab_bar.add_css_class("page-shown");
+        }
         if overview && self.tab_view.selected_page().as_ref() != Some(&self.overview_page) {
             self.tab_view.set_selected_page(&self.overview_page);
         }
@@ -821,4 +891,22 @@ fn window_title(view: &adw::TabView, name: &str) {
         let title = if name.is_empty() { "PlainRDP".to_string() } else { format!("{name} — PlainRDP") };
         window.set_title(Some(&title));
     }
+}
+
+/// Whether a point in a tab strip is on a tab, and not its close button.
+fn on_tab(bar: &gtk::Widget, x: f64, y: f64) -> bool {
+    let mut widget = bar.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(w) = widget {
+        if w.is::<gtk::Button>() {
+            return false;
+        }
+        if w.css_name() == "tab" {
+            return true;
+        }
+        if &w == bar {
+            return false;
+        }
+        widget = w.parent();
+    }
+    false
 }

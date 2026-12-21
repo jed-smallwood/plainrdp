@@ -36,7 +36,6 @@ pub struct Window {
     hint: gtk::Label,
     rail_add: gtk::Button,
     compact_button: gtk::Button,
-    title: adw::WindowTitle,
     page: adw::Bin,
     /// The sidebar shows only avatars.
     compact: Cell<bool>,
@@ -205,19 +204,19 @@ impl Window {
 
         // -- Content ----------------------------------------------------------
 
-        let title = adw::WindowTitle::new("PlainRDP", "");
         let toggle = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Show Sidebar (F9)")
             .build();
-        let content_header = adw::HeaderBar::builder().title_widget(&title).build();
+        let (tab_bar, tab_view) = tabs::tab_area();
+        // The tabs sit in the title bar, the Overview's always first.
+        let content_header = adw::HeaderBar::builder().title_widget(&tab_bar).build();
         content_header.pack_start(&toggle);
         let page = adw::Bin::builder().vexpand(true).hexpand(true).build();
         let page_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&page)
             .build();
-        let (tab_area, tab_bar, tab_view) = tabs::tab_area();
         let overview = overview::Overview::new();
         let overview_page = tab_view.append_pinned(&overview.root);
         overview_page.set_title("Overview");
@@ -225,7 +224,7 @@ impl Window {
         overview_page.set_icon(Some(&gio::ThemedIcon::new("view-grid-symbolic")));
         let content = gtk::Stack::builder().vexpand(true).build();
         content.add_named(&page_scroll, Some("home"));
-        content.add_named(&tab_area, Some("tabs"));
+        content.add_named(&tab_view, Some("tabs"));
         let content_toolbar = adw::ToolbarView::new();
         content_toolbar.add_top_bar(&content_header);
         content_toolbar.set_content(Some(&content));
@@ -257,7 +256,6 @@ impl Window {
             hint,
             rail_add,
             compact_button,
-            title,
             page,
             compact: Cell::new(compact_flag().exists()),
             row_keys: RefCell::new(Vec::new()),
@@ -281,8 +279,10 @@ impl Window {
         this.setup_overview();
         let main_view = this.tab_view.clone();
         this.setup_view(&main_view);
+        this.setup_tab_bar();
         this.setup_clipboard();
         this.setup_actions(app);
+        this.update_background_actions();
         this.setup_list();
         this.apply_sidebar_mode();
         this.reload();
@@ -463,6 +463,7 @@ impl Window {
         self.hint.set_visible(profiles.is_empty() && !self.compact.get());
         self.rebuilding.set(false);
         self.rebuild_overview();
+        self.queue_tab_lines();
         self.show_page();
     }
 
@@ -623,21 +624,11 @@ impl Window {
         let key = self.selected.borrow().clone();
         let p = key.as_deref().and_then(|k| self.profile_by_key(k).or_else(|| self.tab_profile(k)));
         let Some(p) = p else {
-            let open = self.tabs.borrow().len();
-            let (title, subtitle) = if self.tab_view.n_pages() > 1 {
-                ("Overview".to_string(), if open == 1 { "1 session".to_string() } else { format!("{open} sessions") })
-            } else {
-                ("PlainRDP".to_string(), String::new())
-            };
-            self.title.set_title(&title);
-            self.title.set_subtitle(&subtitle);
             self.window.set_title(Some("PlainRDP"));
-            self.page.set_child(Some(&self.empty_page()));
+            self.page.set_child(None::<&gtk::Widget>);
             self.update_content();
             return;
         };
-        self.title.set_title(&p.name);
-        self.title.set_subtitle(&p.host);
         self.window.set_title(Some(&format!("{} — PlainRDP", p.name)));
         self.page.set_child(Some(&self.status_widget(&p, false)));
         self.update_content();
@@ -781,6 +772,7 @@ impl Window {
     }
 
     /// The page when no connection is chosen.
+    /// What the Overview shows with no sessions open.
     fn empty_page(&self) -> gtk::Widget {
         let stack = centred_box();
         stack.append(&gtk::Image::builder().icon_name(crate::APP_ID).pixel_size(96).build());

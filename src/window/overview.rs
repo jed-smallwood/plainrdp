@@ -1,7 +1,8 @@
-//! The Overview: the first tab of the main window,
-//! a grid of every open session's picture, kept up to date a few times a
-//! second. Click one to go to it. It can have a background picture, like a
-//! desktop's, chosen from its right-click menu or the main menu.
+//! The Overview: the first tab of the main window, shown when no
+//! connection is chosen. A grid of every open session's picture, kept up to
+//! date a few times a second; click one to go to it. It can have a
+//! background picture, like a desktop's, chosen with the button in its
+//! corner, its right-click menu or the main menu.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,6 +21,8 @@ pub(super) struct Overview {
     grid: gtk::FlowBox,
     background: gtk::Picture,
     veil: gtk::Box,
+    /// What shows when no session is open.
+    empty: adw::Bin,
 }
 
 impl Overview {
@@ -46,7 +49,24 @@ impl Overview {
         root.add_overlay(&background);
         root.add_overlay(&veil);
         root.add_overlay(&scroller);
-        let overview = Self { root, grid, background, veil };
+        let empty = adw::Bin::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+        root.add_overlay(&empty);
+        let menu = gio::Menu::new();
+        menu.append(Some("Choose Background Picture…"), Some("win.overview-background"));
+        menu.append(Some("Remove Background Picture"), Some("win.remove-overview-background"));
+        let button = gtk::MenuButton::builder()
+            .icon_name("image-x-generic-symbolic")
+            .tooltip_text("Background Picture")
+            .menu_model(&menu)
+            .direction(gtk::ArrowType::Up)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .margin_end(18)
+            .margin_bottom(18)
+            .css_classes(["osd", "circular"])
+            .build();
+        root.add_overlay(&button);
+        let overview = Self { root, grid, background, veil, empty };
         overview.load_background();
         overview
     }
@@ -123,6 +143,8 @@ impl Window {
         let grid = &self.overview.grid;
         grid.remove_all();
         let frosted = self.overview.background.is_visible();
+        let none = self.tabs.borrow().is_empty();
+        self.overview.empty.set_child(none.then(|| self.empty_page()).as_ref());
         let mut tabs: Vec<(String, Profile)> = self.tabs.borrow().iter().map(|(k, t)| (k.clone(), t.profile.clone())).collect();
         tabs.sort_by_key(|(_, p)| p.name.to_lowercase());
         for (key, p) in tabs {
@@ -210,7 +232,15 @@ impl Window {
 
     fn background_changed(self: &Rc<Self>) {
         self.overview.load_background();
+        self.update_background_actions();
         self.rebuild_overview();
+    }
+
+    /// Removing the background is offered only when there is one.
+    pub(super) fn update_background_actions(&self) {
+        if let Some(action) = self.window.lookup_action("remove-overview-background").and_downcast::<gio::SimpleAction>() {
+            action.set_enabled(background_path().is_some());
+        }
     }
 
     pub(super) fn alert(&self, heading: &str, body: &str) {

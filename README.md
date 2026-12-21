@@ -31,15 +31,17 @@ protocol support (multi-monitor, RemoteFX/GFX, gateways, device redirection).
   avatars only. Right-click a connection to edit, duplicate, export or delete
   it.
 - **Sessions in tabs.** A session opens in a tab of the main window, drawn by
-  libfreerdp, and the desktop follows the window's size. Drag a tab out, or
+  libfreerdp, and the desktop follows the window's size. The tabs sit in the
+  title bar, leaving the desktop the rest of the window, each underlined in
+  its connection's colour. Drag a tab out, or
   choose **Move to New Window** from its menu, to put a session on another
   monitor; **Ctrl+Alt+Enter** makes that window full screen. Closing a
   window of its own moves its tabs back. Connections set to span all
   monitors, or with **Open in a Tab** turned off, run in FreeRDP's own
   window instead.
-- **An Overview.** The first tab shows every open session's screen, kept up
-  to date, in a grid; click one to go to it. Give it a background picture
-  from its right-click menu.
+- **An Overview.** The first tab, shown when no connection is chosen, has
+  every open session's screen, kept up to date, in a grid; click one to go
+  to it. Give it a background picture with the button in its corner.
 - **1Password and Proton Pass.** A connection can take its username and
   password from an item in 1Password (`op://Vault/Item`) or Proton Pass
   (`pass://Vault/Item`), read through their command-line tools (`op` with

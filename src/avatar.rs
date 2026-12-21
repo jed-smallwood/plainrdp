@@ -15,6 +15,16 @@ pub fn load_css() {
         let c = |v: f64| (v * 255.0).round() as u8;
         css.push_str(&format!(".avatar-{name} {{ background-color: rgb({}, {}, {}); }}\n", c(*r), c(*g), c(*b)));
         css.push_str(&format!(".thumb-{name} {{ border-color: rgb({}, {}, {}); }}\n", c(*r), c(*g), c(*b)));
+        let line = |alpha: f64| {
+            let colour = format!("rgba({}, {}, {}, {alpha})", c(*r), c(*g), c(*b));
+            format!("background-image: linear-gradient({colour}, {colour});")
+        };
+        css.push_str(&format!("tabbar tab.line-{name} {{ {} }}\n", line(0.35)));
+        css.push_str(&format!("tabbar tab.line-{name}:selected {{ {} }}\n", line(1.0)));
+        css.push_str(&format!(
+            "tabbar tab.line-{name}:selected:backdrop, tabbar.page-shown tab.line-{name}:selected {{ {} }}\n",
+            line(0.5)
+        ));
     }
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
