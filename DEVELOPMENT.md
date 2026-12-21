@@ -86,7 +86,7 @@ exactly that tag and the tag is on `origin/main`.
    release to `target/ppa/`:
 
    ```sh
-   DEBEMAIL=frontdesk.frays208@passmail.com packaging/build-source.sh
+   DEBEMAIL=<email on your signing key> packaging/build-source.sh
    ```
 
 4. Upload with the `dput` lines it prints. Launchpad builds and publishes the
