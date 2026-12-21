@@ -213,6 +213,8 @@ pub struct Embedded {
     /// The desktop size last asked for or drawn.
     remote: Cell<(u32, u32)>,
     scroll: Cell<(f64, f64)>,
+    /// Where the pointer last was over the view: scroll events say nowhere.
+    pointer: Cell<(f64, f64)>,
     sizing: Sizing,
     on_event: Box<dyn Fn(Event)>,
     on_shortcut: RefCell<Option<ShortcutHandler>>,
@@ -253,6 +255,7 @@ impl Embedded {
             resize_generation: Cell::new(0),
             remote: Cell::new((0, 0)),
             scroll: Cell::new((0.0, 0.0)),
+            pointer: Cell::new((0.0, 0.0)),
             sizing,
             on_event: Box::new(on_event),
             on_shortcut: RefCell::new(None),
@@ -633,6 +636,7 @@ impl Embedded {
         let weak = Rc::downgrade(self);
         motion.connect_motion(move |_, x, y| {
             if let Some(this) = weak.upgrade() {
+                this.pointer.set((x, y));
                 this.mouse(PTR_FLAGS_MOVE, x, y, false);
             }
         });
@@ -674,7 +678,8 @@ impl Embedded {
 
     fn on_scroll(&self, controller: &gtk::EventControllerLegacy, event: &gdk::Event) -> glib::Propagation {
         let Some(scroll) = event.downcast_ref::<gdk::ScrollEvent>() else { return glib::Propagation::Proceed };
-        let Some((x, y)) = widget_point(controller, event) else { return glib::Propagation::Proceed };
+        // GTK's scroll events carry no position: it's where the pointer is.
+        let (x, y) = widget_point(controller, event).unwrap_or_else(|| self.pointer.get());
         let (dx, dy) = match scroll.direction() {
             gdk::ScrollDirection::Up => (0.0, 120.0),
             gdk::ScrollDirection::Down => (0.0, -120.0),
