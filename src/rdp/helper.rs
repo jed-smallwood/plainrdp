@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::FromRawFd;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -43,6 +43,8 @@ struct Shm {
 
 struct Helper {
     out: Mutex<File>,
+    /// The app stopped reading: the session is ending.
+    gone: AtomicBool,
     shared: Arc<Shared>,
     replies: Receiver<Reply>,
     shm: Option<Shm>,
@@ -55,10 +57,18 @@ impl Helper {
     fn send(&self, msg: &FromHelper) {
         let mut line = serde_json::to_string(msg).unwrap();
         line.push('\n');
+        if self.gone.load(Ordering::Acquire) {
+            return;
+        }
         let mut out = self.out.lock().unwrap();
         if out.write_all(line.as_bytes()).and_then(|_| out.flush()).is_err() {
-            // The app is gone; nothing left to do.
-            std::process::exit(0);
+            // The app is gone: end the session, letting FreeRDP clean up
+            // (it unmounts the folder of copied files).
+            self.gone.store(true, Ordering::Release);
+            let pc = self.shared.pc.load(Ordering::Acquire);
+            if !pc.is_null() {
+                unsafe { native::pr_stop(pc) };
+            }
         }
     }
 
@@ -118,6 +128,38 @@ impl Helper {
         for name in &self.shm_names {
             let c = CString::new(name.as_str()).unwrap();
             unsafe { libc::shm_unlink(c.as_ptr()) };
+        }
+    }
+}
+
+/// Unmounts folders of copied files left by helpers that died before
+/// FreeRDP could (killed, or crashed). FreeRDP names them
+/// `<temp>/<its name>.<pid>.<address>`; only those of processes that are
+/// gone are touched.
+fn sweep_clipboard_folders() {
+    let name = unsafe { native::from_c(native::freerdp_getApplicationDetailsString()) };
+    if name.is_empty() {
+        return;
+    }
+    let prefix = std::env::temp_dir().join(format!("{name}."));
+    let Some(prefix) = prefix.to_str() else { return };
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else { return };
+    for line in mounts.lines() {
+        let mut fields = line.split(' ');
+        let (Some(_), Some(point), Some(kind)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        if kind != "fuse" {
+            continue;
+        }
+        let Some(rest) = point.strip_prefix(prefix) else { continue };
+        let Some(pid) = rest.split('.').next().and_then(|p| p.parse::<libc::pid_t>().ok()) else { continue };
+        let alive = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        if alive {
+            continue;
+        }
+        let ok = std::process::Command::new("fusermount3").args(["-u", "-z", point]).status().is_ok_and(|s| s.success());
+        if ok {
+            let _ = std::fs::remove_dir(point);
+            eprintln!("plainrdp: unmounted a folder of copied files left by an earlier session");
         }
     }
 }
@@ -255,16 +297,20 @@ unsafe extern "C" fn cb_poll(user: *mut c_void) {
                     eprintln!("plainrdp: asking for a {width}x{height} desktop (scale {scale}%)");
                     native::pr_resize(pc, width, height, scale)
                 }
-                ToHelper::Clipboard { text, png } => {
+                ToHelper::Clipboard { text, png, files } => {
                     let text = text.map(|t| native::cstr(&t));
+                    let count = files.as_deref().map_or(0, count_uris);
+                    let files = files.map(|f| native::cstr(&f));
                     let png = png.and_then(|p| base64::engine::general_purpose::STANDARD.decode(p).ok()).unwrap_or_default();
                     eprintln!(
-                        "plainrdp: offering the local clipboard:{}{}",
+                        "plainrdp: offering the local clipboard:{}{}{}",
                         if text.is_some() { " text" } else { "" },
-                        if png.is_empty() { String::new() } else { format!(" picture ({} bytes of PNG)", png.len()) }
+                        if png.is_empty() { String::new() } else { format!(" picture ({} bytes of PNG)", png.len()) },
+                        if count > 0 { format!(" {count} file(s)") } else { String::new() }
                     );
                     let text_ptr = text.as_ref().map_or(ptr::null(), |t| t.as_ptr());
-                    native::pr_set_local_clipboard(pc, text_ptr, png.as_ptr(), png.len());
+                    let files_ptr = files.as_ref().map_or(ptr::null(), |f| f.as_ptr());
+                    native::pr_set_local_clipboard(pc, text_ptr, png.as_ptr(), png.len(), files_ptr);
                 }
                 ToHelper::TypeText { text, enter, check } => {
                     let c = native::cstr(&text);
@@ -301,6 +347,19 @@ unsafe extern "C" fn cb_remote_clipboard(user: *mut c_void, text: *const c_char,
         if png.is_some() { format!(" picture ({png_len} bytes of PNG)") } else { String::new() }
     );
     h_.send(&FromHelper::RemoteClipboard { text, png });
+}
+
+unsafe extern "C" fn cb_remote_files(user: *mut c_void, uris: *const c_char) {
+    let h_ = unsafe { helper(user) };
+    let uris = unsafe { native::from_c(uris) };
+    // Counts only: names can be private.
+    eprintln!("plainrdp: remote copy: {} file(s)", count_uris(&uris));
+    h_.send(&FromHelper::RemoteFiles { uris });
+}
+
+/// How many URIs a text/uri-list holds.
+fn count_uris(list: &str) -> usize {
+    list.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count()
 }
 
 unsafe extern "C" fn cb_connected(user: *mut c_void) {
@@ -346,6 +405,34 @@ fn spawn_reader(mut stdin: BufReader<std::io::Stdin>, shared: Arc<Shared>, repli
     });
 }
 
+/// Ends the session cleanly on SIGTERM, SIGINT or SIGHUP (logging out,
+/// or the app's process group being stopped), so FreeRDP gets to unmount
+/// its folder of copied files. Call before any other thread starts: they
+/// inherit the blocked signals, which only this thread waits for.
+fn stop_on_signals(shared: Arc<Shared>) {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, sig);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, ptr::null_mut());
+        std::thread::spawn(move || {
+            let mut sig = 0;
+            if libc::sigwait(&set, &mut sig) != 0 {
+                return;
+            }
+            eprintln!("plainrdp: ending the session (signal {sig})");
+            let pc = shared.pc.load(Ordering::Acquire);
+            if pc.is_null() {
+                // Not connecting yet: nothing to clean up.
+                std::process::exit(0);
+            }
+            native::pr_stop(pc);
+        });
+    }
+}
+
 pub fn main() -> ! {
     // Keep stdout for the protocol and send everything else written to
     // stdout (FreeRDP's log) to stderr, i.e. the session log.
@@ -366,9 +453,11 @@ pub fn main() -> ! {
     };
 
     let shared = Arc::new(Shared { pc: AtomicPtr::new(ptr::null_mut()), queue: Mutex::new(VecDeque::new()) });
+    stop_on_signals(shared.clone());
     let (reply_tx, reply_rx) = mpsc::channel();
     let mut helper = Box::new(Helper {
         out: Mutex::new(out),
+        gone: AtomicBool::new(false),
         shared: shared.clone(),
         replies: reply_rx,
         shm: None,
@@ -386,6 +475,7 @@ pub fn main() -> ! {
         authenticate: Some(cb_authenticate),
         poll: Some(cb_poll),
         remote_clipboard: Some(cb_remote_clipboard),
+        remote_files: Some(cb_remote_files),
         connected: Some(cb_connected),
     };
 
@@ -399,6 +489,8 @@ pub fn main() -> ! {
         std::process::exit(2);
     }
     shared.pc.store(pc, Ordering::Release);
+    // FreeRDP knows its name (which its folders carry) once pc is made.
+    sweep_clipboard_folders();
     spawn_reader(stdin, shared.clone(), reply_tx);
     // Anything queued before pc was set (e.g. an early resize) gets handled.
     unsafe { native::pr_wake(pc) };

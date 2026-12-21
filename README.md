@@ -39,6 +39,11 @@ protocol support (multi-monitor, RemoteFX/GFX, gateways, device redirection).
   window of its own moves its tabs back. Connections set to span all
   monitors, or with **Open in a Tab** turned off, run in FreeRDP's own
   window instead.
+- **Copy and paste files.** Files copied in a file manager paste into a
+  session in a tab, and files copied in the session paste into a file
+  manager here. Those are read from the server as they're pasted, through a
+  folder FreeRDP mounts for the session (this needs `fusermount3`, from the
+  `fuse3` package), so paste them before the session ends.
 - **An Overview.** The first tab, shown when no connection is chosen, has
   every open session's screen, kept up to date, in a grid; click one to go
   to it. Give it a background picture with the button in its corner.

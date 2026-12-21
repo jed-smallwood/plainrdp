@@ -18,9 +18,14 @@ pub enum ToHelper {
     /// RDP pointer flags and desktop coordinates. `ext` for buttons 4/5.
     Mouse { flags: u16, x: u16, y: u16, ext: bool },
     Resize { width: u32, height: u32, scale: u32 },
-    /// What the local clipboard holds, to offer the remote session: text
-    /// and/or a picture (base64 PNG).
-    Clipboard { text: Option<String>, png: Option<String> },
+    /// What the local clipboard holds, to offer the remote session: text,
+    /// a picture (base64 PNG) and/or files (a text/uri-list).
+    Clipboard {
+        text: Option<String>,
+        png: Option<String>,
+        #[serde(default)]
+        files: Option<String>,
+    },
     /// Text to type into the session as key presses (a desktop login),
     /// then Return if `enter`. Nothing is typed if any of it, or of `check`
     /// (text to be typed next, such as the password), can't be.
@@ -65,6 +70,9 @@ pub enum FromHelper {
     Auth { reason: i32, username: String, domain: String },
     /// Copied in the session: text and/or a picture (base64 PNG).
     RemoteClipboard { text: Option<String>, png: Option<String> },
+    /// Files copied in the session, as a text/uri-list of where they can
+    /// be read here: a folder FreeRDP fills from the server on demand.
+    RemoteFiles { uris: String },
     /// A `TypeText` wasn't typed: `count` characters can't be, because
     /// the server doesn't take Unicode key events.
     TypeRefused { count: u32 },
