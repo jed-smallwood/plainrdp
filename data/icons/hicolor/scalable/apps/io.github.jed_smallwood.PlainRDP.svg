@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><title>PlainRDP</title>
+<defs><linearGradient id="foot"><stop offset="0" stop-color="#72839C"/><stop offset="0.06" stop-color="#A9B8CE"/><stop offset="0.17" stop-color="#D6DEEB"/><stop offset="0.83" stop-color="#D6DEEB"/><stop offset="0.94" stop-color="#A9B8CE"/><stop offset="1" stop-color="#72839C"/></linearGradient>
+<linearGradient id="rim"><stop offset="0" stop-color="#243858"/><stop offset="0.07" stop-color="#152742"/><stop offset="0.92" stop-color="#152742"/><stop offset="1" stop-color="#243858"/></linearGradient>
+</defs>
+<g id="base" >
+<rect x="36" y="106" width="56" height="10" rx="4" fill="#788CA9" />
+<rect x="36" y="104" width="56" height="8" rx="4" fill="url(#foot)" />
+<path d="M52 88 H76 L78 102 Q78 105 83 107 C75 109 53 109 45 107 Q50 105 50 102Z" fill="#AFBDD2" />
+<path d="M52 90 H76 L77.7 100 H50.3Z" fill="#7E94B3" />
+</g>
+<g id="display" >
+<rect x="6" y="18" width="116" height="78" rx="11" fill="#09152D" />
+<rect x="6" y="14" width="116" height="78" rx="11" fill="url(#rim)" stroke="#3D5472" stroke-width="1" />
+<rect x="12" y="20" width="104" height="66" rx="6" fill="#1262DE" />
+<path d="M12 74V26Q12 20 18 20H110Q116 20 116 26V31C74 58 51 36 12 74Z" fill="#2583F5" />
+<path d="M31 86C71 80 79 57 116 53V80Q116 86 110 86Z" fill="#0A48BC" />
+</g>
+<g id="cursor" transform="translate(3.2 2.1) scale(.95)">
+<g id="pointer" >
+<path d="M34 28 Q32 23 37 25 L93 46 Q98 48 93 50 L73 56 L89 71 Q91 73 89 75 L82 82 Q80 84 78 82 L62 67 L56 79 Q54 84 52 79 Z" fill="#082E80" transform="translate(0 2.5)" opacity=".62"/>
+<path d="M34 28 Q32 23 37 25 L93 46 Q98 48 93 50 L73 56 L89 71 Q91 73 89 75 L82 82 Q80 84 78 82 L62 67 L56 79 Q54 84 52 79 Z" fill="#FFFFFF" />
+<path d="M41 32L73 56L62 67Z" fill="#FFBD38" />
+<path d="M41 32L67.5 61.5L62 67Z" fill="#F08010" />
+</g>
+</g>
+
+</svg>

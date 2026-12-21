@@ -58,10 +58,13 @@ pub fn build(initials: &str, color: &str, picture: Option<&Path>, size: i32) -> 
                 .paintable(&texture)
                 .content_fit(gtk::ContentFit::Cover)
                 .can_shrink(true)
-                .hexpand(true)
-                .vexpand(true)
                 .build();
-            frame.append(&pic);
+            // Over an empty box of the right size: on its own, the picture
+            // would ask for its file's full size wherever there's room.
+            let space = gtk::Box::builder().width_request(size).height_request(size).build();
+            let sized = gtk::Overlay::builder().child(&space).build();
+            sized.add_overlay(&pic);
+            frame.append(&sized);
         }
         None => {
             let scale = if initials.chars().count() > 2 { 0.34 } else { 0.42 };

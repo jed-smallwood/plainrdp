@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn a square app-icon image into PlainRDP's hicolor icon set.
+"""Turn a square app-icon image into PlainRDP's larger hicolor icons.
 
 Usage: make icon SRC=path/to/image.png   (or: python3 tools/make-icon.py image.png)
 
@@ -7,6 +7,9 @@ If the image already has transparency it is just squared and resized. If it
 is opaque with a solid dark background around a rounded-square tile (as
 image generators often produce), the tile is found and cut out with smooth,
 anti-aliased transparent corners.
+
+The 16 and 32 px icons are simplified artwork made for those sizes, so this
+doesn't write them.
 """
 
 import os
@@ -15,7 +18,7 @@ import sys
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 APP_ID = "io.github.jed_smallwood.PlainRDP"
-SIZES = (512, 256, 128, 64, 48, 32, 16)
+SIZES = (512, 256, 128, 64, 48)
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "icons", "hicolor")
 
 

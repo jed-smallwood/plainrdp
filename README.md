@@ -1,12 +1,14 @@
-<p align="center">
-  <img src="data/icons/hicolor/128x128/apps/io.github.jed_smallwood.PlainRDP.png" width="128" alt="PlainRDP icon">
-</p>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/PlainRDP-Dark.svg">
+    <img src="docs/branding/PlainRDP-Light.svg" width="360" alt="PlainRDP">
+  </picture>
+</h1>
 
-<h1 align="center">PlainRDP</h1>
-
 <p align="center">
-  A simple remote desktop client for Linux, built on FreeRDP.<br>
-  Think Windows' <i>Remote Desktop Connection</i>, but native to GNOME.
+  Connect to a remote desktop from GNOME. Type a computer name to start, save<br>
+  the connections you use often, and switch between sessions in tabs.<br>
+  PlainRDP uses FreeRDP for the connection.
 </p>
 
 <p align="center">

@@ -775,7 +775,6 @@ impl Window {
     /// What the Overview shows with no sessions open.
     fn empty_page(&self) -> gtk::Widget {
         let stack = centred_box();
-        stack.append(&gtk::Image::builder().icon_name(crate::APP_ID).pixel_size(96).build());
         let none = self.profiles.borrow().is_empty();
         let text = if none {
             "No saved connections yet."
@@ -1321,7 +1320,7 @@ impl Window {
             .application_name("PlainRDP")
             .application_icon(crate::APP_ID)
             .version(env!("CARGO_PKG_VERSION"))
-            .comments(format!("A simple front end for FreeRDP.\n\nFreeRDP client: {client}"))
+            .comments(format!("Remote desktop for Linux.\n\nFreeRDP client: {client}"))
             .build()
             .present(Some(&self.window));
     }

@@ -2,13 +2,14 @@
 //! connection is chosen. A grid of every open session's picture, kept up to
 //! date a few times a second; click one to go to it. It can have a
 //! background picture, like a desktop's, chosen with the button in its
-//! corner, its right-click menu or the main menu.
+//! corner, its right-click menu or the main menu. The PlainRDP logo sits
+//! beside the button.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{gdk, gio, glib};
 
 use super::Window;
 use crate::avatar;
@@ -48,6 +49,21 @@ impl Overview {
         let root = gtk::Overlay::builder().child(&gtk::Box::builder().hexpand(true).vexpand(true).build()).build();
         root.add_overlay(&background);
         root.add_overlay(&veil);
+        // Under the grid, so it never covers a session, and beside the button.
+        // The clamp keeps it from drawing at its pictures' full size.
+        let picture = gtk::Picture::builder().alternative_text("PlainRDP").build();
+        follow_colour_scheme(&picture);
+        let logo = adw::Clamp::builder()
+            .child(&picture)
+            .maximum_size(LOGO_WIDTH)
+            .tightening_threshold(LOGO_WIDTH)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .margin_end(76)
+            .margin_bottom(16)
+            .can_target(false)
+            .build();
+        root.add_overlay(&logo);
         root.add_overlay(&scroller);
         let empty = adw::Bin::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).build();
         root.add_overlay(&empty);
@@ -78,6 +94,26 @@ impl Overview {
         self.background.set_visible(file.is_some());
         self.veil.set_visible(file.is_some());
     }
+}
+
+/// The logo's width on screen. Its pictures are twice this, for HiDPI.
+const LOGO_WIDTH: i32 = 180;
+
+/// Shows the logo made for light or dark backgrounds, whichever the app is
+/// using. The veil tints a background picture to match.
+fn follow_colour_scheme(logo: &gtk::Picture) {
+    let texture = |png: &'static [u8]| gdk::Texture::from_bytes(&glib::Bytes::from_static(png)).ok();
+    let light = texture(include_bytes!("../../data/logo/light.png"));
+    let dark = texture(include_bytes!("../../data/logo/dark.png"));
+    let weak = logo.downgrade();
+    let update = move |style: &adw::StyleManager| {
+        if let Some(logo) = weak.upgrade() {
+            logo.set_paintable(if style.is_dark() { dark.as_ref() } else { light.as_ref() });
+        }
+    };
+    let style = adw::StyleManager::default();
+    update(&style);
+    style.connect_dark_notify(update);
 }
 
 /// The background picture: a copy of the one chosen, named

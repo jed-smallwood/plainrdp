@@ -2,7 +2,7 @@
 Type=Application
 Name=PlainRDP
 GenericName=Remote Desktop Client
-Comment=Connect to remote desktops with FreeRDP
+Comment=Connect to a remote desktop and switch between sessions in tabs
 Exec=plainrdp
 Icon=io.github.jed_smallwood.PlainRDP
 Terminal=false
