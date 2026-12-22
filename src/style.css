@@ -57,15 +57,19 @@ button.swatch.chosen {
   background-color: color-mix(in srgb, currentColor 8%, transparent);
 }
 
+/* The bar under it with the connection's name. */
 .overview-name {
-  padding: 2px 0;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-weight: 600;
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
 }
 
-/* Over a background picture, names sit on a frosted strip. */
+/* Over a background picture the bar is frosted glass. GTK before 4.22 has no
+   backdrop-filter and shows the tint alone. */
 .overview-name.frosted {
-  padding: 4px 8px;
-  border-radius: 7px;
-  background-color: color-mix(in srgb, var(--window-bg-color) 80%, transparent);
+  background-color: color-mix(in srgb, var(--window-bg-color) 60%, transparent);
+  backdrop-filter: blur(24px);
 }
 
 .overview-veil {
