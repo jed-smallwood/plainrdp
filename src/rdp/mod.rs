@@ -6,6 +6,7 @@ pub mod ipc;
 mod native;
 pub mod picture;
 pub mod session;
+mod shrink;
 pub mod view;
 
 /// The FreeRDP library version, as loaded at run time.
