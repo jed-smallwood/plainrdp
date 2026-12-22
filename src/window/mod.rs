@@ -3,6 +3,7 @@
 //! for every open session (see `tabs`). A connection without a tab has a
 //! page that says how it is and offers the next step.
 
+mod fill;
 mod overview;
 mod tabs;
 
@@ -204,13 +205,15 @@ impl Window {
 
         // -- Content ----------------------------------------------------------
 
-        let toggle = gtk::ToggleButton::builder()
+        // Only while the sidebar is hidden, to bring it back.
+        let toggle = gtk::Button::builder()
             .icon_name("sidebar-show-symbolic")
             .tooltip_text("Show Sidebar (F9)")
+            .action_name("win.toggle-sidebar")
             .build();
         let (tab_bar, tab_view) = tabs::tab_area();
-        // The tabs sit in the title bar, the Overview's always first.
-        let content_header = adw::HeaderBar::builder().title_widget(&tab_bar).build();
+        // The tabs fill the title bar, the Overview's always first.
+        let content_header = adw::HeaderBar::builder().title_widget(&fill::fill(&tab_bar)).build();
         content_header.pack_start(&toggle);
         let page = adw::Bin::builder().vexpand(true).hexpand(true).build();
         let page_scroll = gtk::ScrolledWindow::builder()
@@ -238,7 +241,7 @@ impl Window {
             .max_sidebar_width(320.0)
             .sidebar_width_fraction(0.28)
             .build();
-        split.bind_property("show-sidebar", &toggle, "active").bidirectional().sync_create().build();
+        split.bind_property("show-sidebar", &toggle, "visible").invert_boolean().sync_create().build();
         window.set_content(Some(&split));
 
         // Narrow windows show the sidebar over the page.

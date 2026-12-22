@@ -20,6 +20,7 @@ make icon SRC=img.png  # regenerate the 48 px and larger icons from a square ima
 | `src/window/tabs.rs`| Session tabs, windows of their own, cert/sign-in,    |
 |                     | typing desktop logins                                |
 | `src/window/overview.rs` | The Overview: a grid of live session pictures   |
+| `src/window/fill.rs`| Lets the tabs fill the title bar                     |
 | `src/rdp/session.rs`| An embedded session: helper process, input, frames   |
 | `src/rdp/helper.rs` | The `--session` helper process that runs libfreerdp  |
 | `src/rdp/view.rs`   | The widget a session's desktop is drawn in           |
