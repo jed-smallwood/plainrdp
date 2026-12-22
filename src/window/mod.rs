@@ -756,7 +756,8 @@ impl Window {
         if spinner {
             stack.append(&adw::Spinner::builder().width_request(24).height_request(24).halign(gtk::Align::Center).build());
         }
-        let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).margin_top(8).build();
+        // Wraps, or the buttons would set the least width of the window.
+        let row = adw::WrapBox::builder().child_spacing(8).line_spacing(8).align(0.5).halign(gtk::Align::Center).margin_top(8).build();
         for (i, (label, f)) in buttons.into_iter().enumerate() {
             let b = gtk::Button::with_label(label);
             if i == 0 && suggest {
