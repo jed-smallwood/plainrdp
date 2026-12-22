@@ -8,6 +8,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, graphene, gsk};
 
+use super::shrink::shrink;
+
 /// Least width of a thumbnail, in logical pixels.
 const THUMB_MIN_WIDTH: i32 = 280;
 
@@ -25,6 +27,8 @@ mod imp {
         /// Width over height for a thumbnail, which asks for its height
         /// from its width; 0 for the desktop itself, which takes any size.
         pub aspect: std::cell::Cell<f64>,
+        /// The texture shrunk to a thumbnail's size on screen.
+        pub small: RefCell<Option<gdk::Texture>>,
     }
 
     #[glib::object_subclass]
@@ -43,15 +47,32 @@ mod imp {
             snapshot.append_color(&gdk::RGBA::BLACK, &graphene::Rect::new(0.0, 0.0, w, h));
             let Some(texture) = self.texture.borrow().clone() else { return };
             let Some(fit) = widget.fit() else { return };
-            // Whole-pixel scaling stays sharp without smoothing.
-            let scale = widget.native().map_or(1.0, |n| n.surface().map_or(1.0, |s| s.scale()));
-            let ratio = fit.width() as f64 * scale / texture.width() as f64;
-            let filter = if (ratio - ratio.round()).abs() < 0.01 && ratio >= 1.0 {
-                gsk::ScalingFilter::Nearest
+            // GTK scales a texture to its size in logical pixels, losing
+            // detail on a HiDPI screen, so this draws in the screen's own.
+            let scale = widget.native().map_or(1.0, |n| n.surface().map_or(1.0, |s| s.scale())) as f32;
+            let (w, h) = (fit.width() * scale, fit.height() * scale);
+            snapshot.save();
+            snapshot.scale(1.0 / scale, 1.0 / scale);
+            let (x, y) = ((fit.x() * scale).round(), (fit.y() * scale).round());
+            if self.aspect.get() > 0.0 && w < texture.width() as f32 {
+                let (w, h) = (w.round().max(1.0), h.round().max(1.0));
+                let mut small = self.small.borrow_mut();
+                let small = match &mut *small {
+                    Some(s) if (s.width(), s.height()) == (w as i32, h as i32) => s,
+                    small => small.insert(shrink(&texture, w as usize, h as usize)),
+                };
+                snapshot.append_texture(small, &graphene::Rect::new(x, y, w, h));
             } else {
-                gsk::ScalingFilter::Linear
-            };
-            snapshot.append_scaled_texture(&texture, filter, &fit);
+                // Whole-pixel scaling stays sharp without smoothing.
+                let ratio = w / texture.width() as f32;
+                let filter = if (ratio - ratio.round()).abs() < 0.01 && ratio >= 1.0 {
+                    gsk::ScalingFilter::Nearest
+                } else {
+                    gsk::ScalingFilter::Linear
+                };
+                snapshot.append_scaled_texture(&texture, filter, &graphene::Rect::new(x, y, w, h));
+            }
+            snapshot.restore();
         }
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
@@ -108,6 +129,7 @@ impl RdpView {
 
     pub fn set_texture(&self, texture: Option<gdk::Texture>) {
         *self.imp().texture.borrow_mut() = texture;
+        *self.imp().small.borrow_mut() = None;
         self.queue_draw();
     }
 
@@ -115,6 +137,7 @@ impl RdpView {
     /// for a redraw now (the view is out of sight).
     pub fn keep_texture(&self, texture: gdk::Texture) {
         *self.imp().texture.borrow_mut() = Some(texture);
+        *self.imp().small.borrow_mut() = None;
     }
 
     pub fn texture(&self) -> Option<gdk::Texture> {
