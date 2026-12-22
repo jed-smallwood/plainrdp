@@ -33,12 +33,20 @@
   <url type="bugtracker">https://github.com/jed-smallwood/plainrdp/issues</url>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/master/docs/screenshots/main-window.png</image>
-      <caption>Quick Connect and saved connections</caption>
+      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/main/docs/screenshots/overview.png</image>
+      <caption>Every open session, live, in the Overview</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/master/docs/screenshots/editor-display.png</image>
+      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/main/docs/screenshots/session.png</image>
+      <caption>A session in a tab</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/main/docs/screenshots/editor.png</image>
       <caption>Editing a connection</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/jed-smallwood/plainrdp/main/docs/screenshots/error.png</image>
+      <caption>Errors in plain words</caption>
     </screenshot>
   </screenshots>
   <categories>
