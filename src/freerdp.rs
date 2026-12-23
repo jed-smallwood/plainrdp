@@ -33,8 +33,7 @@ impl Kind {
     pub fn leave_fullscreen_keys(self) -> &'static str {
         match self {
             Kind::Sdl => "Right Shift+Enter",
-            Kind::X11 => "Ctrl+Alt+Enter",
-            Kind::Embedded => "F11",
+            Kind::X11 | Kind::Embedded => "Ctrl+Alt+Enter",
         }
     }
 }

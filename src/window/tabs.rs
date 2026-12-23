@@ -52,6 +52,10 @@ pub(super) fn tab_area() -> (adw::TabBar, adw::TabView) {
     menu.append_section(None, &login);
     let second = gio::Menu::new();
     second.append(Some("Move to _New Window"), Some("tab.detach"));
+    // Only in a window of its own.
+    let attach = gio::MenuItem::new(Some("Move to _Main Window"), Some("tab.attach"));
+    attach.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    second.append_item(&attach);
     second.append(Some("Show _Log"), Some("tab.log"));
     menu.append_section(None, &second);
     let third = gio::Menu::new();
@@ -122,7 +126,7 @@ impl Window {
         let actions = gio::SimpleActionGroup::new();
         let weak = Rc::downgrade(self);
         let group = actions.clone();
-        view.connect_setup_menu(move |_, page| {
+        view.connect_setup_menu(move |view, page| {
             let Some(this) = weak.upgrade() else { return };
             *this.menu_page.borrow_mut() = page.cloned();
             // The Overview's tab has nothing to act on.
@@ -130,6 +134,7 @@ impl Window {
             for name in group.list_actions() {
                 let enabled = match name.as_str() {
                     "typelogin" => key.as_deref().is_some_and(|k| this.can_type_login(k)),
+                    "attach" => key.is_some() && view != &this.tab_view,
                     _ => key.is_some(),
                 };
                 if let Some(action) = group.lookup_action(&name).and_downcast::<gio::SimpleAction>() {
@@ -138,7 +143,7 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(self);
-        view.connect_create_window(move |_| weak.upgrade().map(|this| this.new_tab_window(false)));
+        view.connect_create_window(move |_| weak.upgrade().map(|this| this.new_tab_window(false, None)));
 
         let add = |name: &str, f: fn(&Rc<Self>, &str)| {
             let action = gio::SimpleAction::new(name, None);
@@ -160,7 +165,8 @@ impl Window {
             }
         });
         add("disconnect", |this, key| this.disconnect_key(key));
-        add("detach", |this, key| this.detach(key, false));
+        add("detach", |this, key| this.detach(key, false, None));
+        add("attach", |this, key| this.attach(key, i32::MAX));
         add("log", |this, key| {
             if let Some(p) = this.tab_profile(key) {
                 this.show_log(&p);
@@ -236,8 +242,10 @@ impl Window {
     }
 
     /// A window of its own holding a tab strip, for tabs moved out of the
-    /// main window. Closing it moves its tabs back.
-    fn new_tab_window(self: &Rc<Self>, full_screen: bool) -> adw::TabView {
+    /// main window. Closing it moves its tabs back. So does leaving full
+    /// screen if it's only for that: `home` is the place in the main window
+    /// its tab came from.
+    fn new_tab_window(self: &Rc<Self>, full_screen: bool, home: Option<i32>) -> adw::TabView {
         let (bar, view) = tab_area();
         let header = adw::HeaderBar::builder().title_widget(&bar).build();
         let toolbar = adw::ToolbarView::new();
@@ -245,14 +253,36 @@ impl Window {
         toolbar.set_content(Some(&view));
         // Full screen leaves only the desktop.
         toolbar.set_reveal_top_bars(!full_screen);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&toolbar));
         let window = adw::Window::builder()
             .application(&self.window.application().expect("the window has an application"))
             .title("PlainRDP")
             .default_width(self.window.width().max(800))
             .default_height(self.window.height().max(600))
-            .content(&toolbar)
+            .content(&toasts)
             .build();
-        window.connect_fullscreened_notify(move |w| toolbar.set_reveal_top_bars(!w.is_fullscreen()));
+        let (weak, tabs) = (Rc::downgrade(self), view.clone());
+        window.connect_fullscreened_notify(move |w| {
+            toolbar.set_reveal_top_bars(!w.is_fullscreen());
+            if !w.is_fullscreen() {
+                toasts.dismiss_all();
+                if let Some(at) = home {
+                    // Once the window is done changing.
+                    let (weak, tabs) = (weak.clone(), tabs.clone());
+                    glib::idle_add_local_once(move || {
+                        let Some(this) = weak.upgrade() else { return };
+                        if let Some(key) = tabs.selected_page().and_then(|p| this.key_of_page(&p)) {
+                            this.attach(&key, at);
+                        }
+                    });
+                }
+            } else if let Some(this) = weak.upgrade()
+                && let Some(page) = tabs.selected_page()
+            {
+                this.hint_full_screen(&page);
+            }
+        });
         view.connect_selected_page_notify(move |view| {
             let page = view.selected_page();
             let name = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
@@ -279,12 +309,42 @@ impl Window {
         view
     }
 
+    /// Says how to leave full screen, where nothing else on screen does.
+    /// Only over a desktop: the keys work once it has the keyboard.
+    fn hint_full_screen(&self, page: &adw::TabPage) {
+        let stack = page.child().downcast::<gtk::Stack>().ok();
+        if stack.and_then(|s| s.visible_child_name()).as_deref() != Some("view") {
+            return;
+        }
+        let Some(view) = self.view_of(page).filter(|v| v != &self.tab_view) else { return };
+        if view.selected_page().as_ref() != Some(page)
+            || !view.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_fullscreen())
+        {
+            return;
+        }
+        if let Some(toasts) = view.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+            toasts.dismiss_all();
+            toasts.add_toast(adw::Toast::new(&format!("Press {} to leave full screen", Kind::Embedded.leave_fullscreen_keys())));
+        }
+    }
+
     /// Moves a tab into a window of its own.
-    pub(super) fn detach(self: &Rc<Self>, key: &str, full_screen: bool) {
+    pub(super) fn detach(self: &Rc<Self>, key: &str, full_screen: bool, home: Option<i32>) {
         let Some(page) = self.tabs.borrow().get(key).map(|t| t.page.clone()) else { return };
         let Some(from) = self.view_of(&page) else { return };
-        let to = self.new_tab_window(full_screen);
+        let to = self.new_tab_window(full_screen, home);
         from.transfer_page(&page, &to, 0);
+    }
+
+    /// Moves a tab back into the main window, at a place in its strip or
+    /// the end, and shows it. A window left with no tabs closes itself.
+    fn attach(self: &Rc<Self>, key: &str, at: i32) {
+        let Some(page) = self.tabs.borrow().get(key).map(|t| t.page.clone()) else { return };
+        let Some(from) = self.view_of(&page).filter(|v| v != &self.tab_view) else { return };
+        from.transfer_page(&page, &self.tab_view, at.min(self.tab_view.n_pages()));
+        self.select_key(key);
+        self.select_tab(key);
+        self.show_desktop_focus(key);
     }
 
     // -- Finding tabs ----------------------------------------------------------
@@ -367,7 +427,11 @@ impl Window {
             stack.add_named(&s.view, Some("view"));
         }
         if live {
+            let appeared = stack.visible_child_name().as_deref() != Some("view");
             stack.set_visible_child_name("view");
+            if appeared {
+                self.hint_full_screen(&page);
+            }
             if let Some(s) = &session
                 && self.view_of(&page).and_then(|v| v.selected_page()).as_ref() == Some(&page)
             {
@@ -457,7 +521,7 @@ impl Window {
         self.rebuild_rows();
         // Full screen means a window of its own, full screen.
         if p.screen == ScreenMode::Fullscreen && self.has_tab_in_main(&key) {
-            self.detach(&key, true);
+            self.detach(&key, true, None);
         } else {
             self.select_tab(&key);
         }
@@ -617,10 +681,11 @@ impl Window {
     }
 
     /// Full screen on or off. A tab in the main window goes to a window of
-    /// its own, full screen.
+    /// its own, full screen, and comes back when it leaves full screen.
     fn toggle_full_screen(self: &Rc<Self>, key: &str) {
         if self.has_tab_in_main(key) {
-            return self.detach(key, true);
+            let page = self.tabs.borrow().get(key).map(|t| t.page.clone());
+            return self.detach(key, true, page.map(|p| self.tab_view.page_position(&p)));
         }
         if let Some(window) = self.tab_window(key).and_downcast::<gtk::Window>() {
             if window.is_fullscreen() {
