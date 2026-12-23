@@ -33,7 +33,8 @@ It connects to Windows PCs, GNOME Remote Desktop and other RDP servers.
   grid. Click one to jump in, and put your own picture behind it all.
 - **Sessions are tabs.** They live in the title bar, so the remote desktop gets
   the rest of the window and follows its size. Drag a tab out to put it on
-  another monitor, and press **Ctrl+Alt+Enter** to make that window full screen.
+  another monitor, and close its window to put it back. **Ctrl+Alt+Enter** makes
+  any session full screen, and returns it to where it was.
 - **Every computer has a face.** Give each connection a picture, or initials on
   one of eight colours. The colour follows it to its tab and the Overview.
 - **Just type a name.** Quick Connect takes a name or address and Enter. No form
@@ -114,7 +115,7 @@ Inside a session, every key goes to the remote computer, except:
 | Keys               | Does                                              |
 | ------------------ | ------------------------------------------------- |
 | Ctrl+Alt+Home      | Leave the session for the Overview                |
-| Ctrl+Alt+Enter     | Full screen on or off (in a window of its own)    |
+| Ctrl+Alt+Enter     | Full screen on or off                             |
 | Ctrl+Alt+L         | Type the connection's desktop login               |
 
 ## Sessions in FreeRDP's own window
