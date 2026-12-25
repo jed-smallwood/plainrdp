@@ -364,23 +364,39 @@ pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str) 
     }
 
     // No local error: look at why the server ended the session.
+    // FreeRDP usually gives the reason as its own error, and has cleared the
+    // other by the time the session is over.
+    let reason_is_error = error_name.starts_with("ERRINFO_");
+    let info_name = if reason_is_error { error_name } else { info_name };
     let info = |needles: &[&str]| needles.iter().any(|n| info_name.contains(n));
-    if error_name.is_empty() || error_name.contains("SUCCESS") {
-        return if info(&["LOGOFF_BY_USER", "RPC_INITIATED_LOGOFF"]) {
-            notice("Signed out of the remote computer")
-        } else if info_name.is_empty() || info(&["ERRINFO_SUCCESS", "ERRINFO_NONE", "RPC_INITIATED_DISCONNECT_BY_USER"]) {
-            Ending::Normal
-        } else if info(&["IDLE_TIMEOUT"]) {
-            notice("Disconnected after being idle")
-        } else if info(&["LOGON_TIMEOUT"]) {
-            notice("Disconnected: sign-in took too long")
-        } else if info(&["DISCONNECTED_BY_OTHERCONNECTION"]) {
-            notice("Disconnected: the session was opened from somewhere else")
-        } else if info(&["RPC_INITIATED_DISCONNECT"]) {
-            notice("The remote computer ended the session")
-        } else {
-            notice(&format!("The session ended ({info_name})"))
-        };
+    if reason_is_error || error_name.is_empty() || error_name.contains("SUCCESS") {
+        if info(&["LOGOFF_BY_USER", "RPC_INITIATED_LOGOFF"]) {
+            return notice("Signed out of the remote computer");
+        }
+        if info_name.is_empty() || info(&["ERRINFO_SUCCESS", "ERRINFO_NONE", "RPC_INITIATED_DISCONNECT_BY_USER"]) {
+            return Ending::Normal;
+        }
+        if info(&["IDLE_TIMEOUT"]) {
+            return notice("Disconnected after being idle");
+        }
+        if info(&["LOGON_TIMEOUT"]) {
+            return notice("Disconnected: sign-in took too long");
+        }
+        if info(&["DISCONNECTED_BY_OTHER_CONNECTION"]) {
+            return notice("Disconnected: the session was opened from somewhere else");
+        }
+        if info(&["RPC_INITIATED_DISCONNECT"]) {
+            return notice("The remote computer ended the session");
+        }
+        if info(&["SERVER_DENIED_CONNECTION"]) {
+            return err("Connection Refused", format!("{host} didn't allow the connection."), false);
+        }
+        if info(&["FRESH_CREDENTIALS_REQUIRED"]) {
+            return err("Sign-in Required", "The remote computer asked for your password again.".into(), true);
+        }
+        if !reason_is_error {
+            return notice(&format!("The session ended ({info_name})"));
+        }
     }
     err("Connection Failed", format!("FreeRDP reported {error_name}."), false)
 }
@@ -562,6 +578,27 @@ mod tests {
         assert!(matches!(c("", "ERRINFO_LOGOFF_BY_USER"), Ending::Notice(_)));
         assert!(matches!(c("", "ERRINFO_IDLE_TIMEOUT"), Ending::Notice(_)));
         assert!(matches!(c("ERRCONNECT_SOMETHING_NEW", ""), Ending::Error { auth: false, .. }));
+    }
+
+    /// FreeRDP gives the server's reason as its own error.
+    #[test]
+    fn classifies_server_reasons_given_as_errors() {
+        let c = |reason: &str| classify_names(reason, "", "", "h");
+        let notice = |reason: &str, text: &str| {
+            let ending = c(reason);
+            assert!(matches!(ending, Ending::Notice(ref n) if n.contains(text)), "{reason}: {ending:?}");
+        };
+        notice("ERRINFO_LOGOFF_BY_USER", "Signed out");
+        notice("ERRINFO_RPC_INITIATED_LOGOFF", "Signed out");
+        notice("ERRINFO_RPC_INITIATED_DISCONNECT", "ended the session");
+        notice("ERRINFO_IDLE_TIMEOUT", "idle");
+        notice("ERRINFO_LOGON_TIMEOUT", "too long");
+        notice("ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION", "somewhere else");
+        assert!(matches!(c("ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER"), Ending::Normal));
+        assert!(matches!(c("ERRINFO_SERVER_DENIED_CONNECTION"), Ending::Error { ref title, .. } if title == "Connection Refused"));
+        assert!(matches!(c("ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES"), Ending::Error { ref title, .. } if title == "Access Denied"));
+        assert!(matches!(c("ERRINFO_SERVER_FRESH_CREDENTIALS_REQUIRED"), Ending::Error { auth: true, .. }));
+        assert!(matches!(c("ERRINFO_OUT_OF_MEMORY"), Ending::Error { ref title, .. } if title == "Connection Failed"));
     }
 
     #[test]
