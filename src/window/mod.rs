@@ -4,6 +4,7 @@
 //! page that says how it is and offers the next step.
 
 mod fill;
+mod keys;
 mod overview;
 mod tabs;
 
@@ -1145,6 +1146,9 @@ impl Window {
             } else if let Err(e) = credentials::store_desktop_password(&p, &passwords.desktop) {
                 this.toast(&format!("Couldn't save the desktop password: {e}"));
             }
+            if !p.ssh_keys {
+                credentials::clear_ssh_passwords(&p.id);
+            }
             // A renamed connection keeps its running session, its ending
             // and its place as the one shown.
             let new_key = session_key(&p);
@@ -1235,6 +1239,7 @@ impl Window {
                 Ok(()) => {
                     this.forget_password_if_unused(&p, &p);
                     credentials::clear_desktop_password(&p.id);
+                    credentials::clear_ssh_passwords(&p.id);
                     this.close_tab(&session_key(&p));
                     this.endings.borrow_mut().remove(&session_key(&p));
                     this.reload();

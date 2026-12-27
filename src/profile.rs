@@ -107,6 +107,9 @@ const KEY_PASSWORD_REF: &str = "x-plainrdp password ref";
 const KEY_DESKTOP_LOGIN: &str = "x-plainrdp desktop login";
 const KEY_DESKTOP_USER: &str = "x-plainrdp desktop user";
 const KEY_DESKTOP_PASSWORD_ONLY: &str = "x-plainrdp desktop password only";
+const KEY_SSH_KEYS: &str = "x-plainrdp ssh keys";
+const KEY_SSH_HOST: &str = "x-plainrdp ssh address";
+const KEY_SSH_USER: &str = "x-plainrdp ssh user";
 const KEY_CERTS: &str = "x-plainrdp certificates";
 const KEY_EXTRA: &str = "x-plainrdp extra args";
 const KEY_CLIENT: &str = "x-plainrdp client";
@@ -163,6 +166,15 @@ pub struct Profile {
     /// Type only the password: for login screens that list users.
     pub desktop_password_only: bool,
 
+    /// The remote computer may use this one's SSH keys while connected (see
+    /// `sshkeys`).
+    pub ssh_keys: bool,
+    /// The SSH server's address, if it isn't the computer's: `host`,
+    /// `host:port`, just a port, or a name from the user's SSH config.
+    pub ssh_host: String,
+    /// The SSH username, if it isn't the desktop login's.
+    pub ssh_user: String,
+
     /// File this profile was loaded from; `None` for unsaved connections.
     pub path: Option<PathBuf>,
     /// Entries we don't interpret, kept so round-tripping is lossless.
@@ -200,6 +212,9 @@ impl Default for Profile {
             desktop_login: DesktopLogin::None,
             desktop_user: String::new(),
             desktop_password_only: false,
+            ssh_keys: false,
+            ssh_host: String::new(),
+            ssh_user: String::new(),
             path: None,
             other: Vec::new(),
         }
@@ -299,6 +314,9 @@ impl Profile {
                 KEY_DESKTOP_LOGIN => p.desktop_login = DesktopLogin::parse(value.trim()),
                 KEY_DESKTOP_USER => p.desktop_user = value.trim().to_string(),
                 KEY_DESKTOP_PASSWORD_ONLY => p.desktop_password_only = int() != 0,
+                KEY_SSH_KEYS => p.ssh_keys = int() != 0,
+                KEY_SSH_HOST => p.ssh_host = value.trim().to_string(),
+                KEY_SSH_USER => p.ssh_user = value.trim().to_string(),
                 "full address" => p.host = value.trim().to_string(),
                 "username" => p.username = value.to_string(),
                 "domain" => p.domain = value.to_string(),
@@ -462,6 +480,15 @@ impl Profile {
         }
         if self.desktop_password_only {
             put(KEY_DESKTOP_PASSWORD_ONLY, "i", "1");
+        }
+        if self.ssh_keys {
+            put(KEY_SSH_KEYS, "i", "1");
+        }
+        if !self.ssh_host.is_empty() {
+            put(KEY_SSH_HOST, "s", &self.ssh_host);
+        }
+        if !self.ssh_user.is_empty() {
+            put(KEY_SSH_USER, "s", &self.ssh_user);
         }
         match self.client {
             Client::Auto => {}
@@ -752,6 +779,16 @@ mod tests {
         assert_eq!(chosen.palette_entry().0, "pink");
         let p = Profile { id: "a".into(), ..Default::default() };
         assert_eq!(p.palette_entry().0, PALETTE[97 % PALETTE.len()].0);
+    }
+
+    #[test]
+    fn keeps_ssh_keys_settings() {
+        let p = Profile { ssh_keys: true, ssh_host: "dev:2222".into(), ssh_user: "me".into(), ..Default::default() };
+        let q = Profile::parse(&p.to_rdp());
+        assert_eq!((q.ssh_keys, q.ssh_host.as_str(), q.ssh_user.as_str()), (true, "dev:2222", "me"));
+        assert!(q.other.is_empty());
+        // Never on unless it says so.
+        assert!(!Profile::default().to_rdp().contains("ssh"));
     }
 
     #[test]

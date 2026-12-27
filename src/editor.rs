@@ -321,9 +321,25 @@ pub fn open(
     );
     client.set_subtitle("Automatic uses X11 for full screen when the connection bar is on, SDL otherwise");
     let extra = entry("Extra Arguments", &p.extra_args);
+    let ssh_keys = switch("Use My SSH Keys", "From Proton Pass, 1Password and this computer's SSH agent", p.ssh_keys);
+    let ssh_host = entry("SSH Address or Port", &p.ssh_host);
+    let ssh_user = entry("SSH Username", &p.ssh_user);
+    let ssh_server = group(
+        "",
+        "Only needed if SSH uses a different address, port or username, such as r2d2:2222 or just 2222.",
+        &[ssh_host.upcast_ref(), ssh_user.upcast_ref()],
+    );
+    ssh_keys.bind_property("active", &ssh_server, "visible").sync_create().build();
     let advanced = page(&[
         group("Network", "Leave the gateway empty to connect directly.", &[network.upcast_ref(), gateway.upcast_ref()]),
         group("Security", "", &[certs.upcast_ref()]),
+        group(
+            "SSH Keys",
+            "While you're connected, Git on a remote Linux computer can use keys from this one. They never leave it, and \
+             PlainRDP says when one is used. Needs an SSH server there, and a session in a tab.",
+            &[ssh_keys.upcast_ref()],
+        ),
+        ssh_server,
         group(
             "FreeRDP",
             "Additional command-line options passed to FreeRDP, such as /gfx:AVC444.",
@@ -433,6 +449,9 @@ pub fn open(
             p.share_home = home.is_active();
             p.printers = printers.is_active();
             p.smartcards = smartcards.is_active();
+            p.ssh_keys = ssh_keys.is_active();
+            p.ssh_host = ssh_host.text().trim().to_string();
+            p.ssh_user = ssh_user.text().trim().to_string();
             p.network = [Network::Auto, Network::Lan, Network::Broadband, Network::Modem][network.selected().min(3) as usize];
             p.gateway = gateway.text().trim().to_string();
             p.certificates =

@@ -7,6 +7,7 @@ mod profile;
 mod prompt;
 mod proton;
 mod rdp;
+mod sshkeys;
 mod window;
 
 use std::cell::RefCell;
@@ -18,6 +19,10 @@ use gtk::glib;
 pub const APP_ID: &str = "io.github.jed_smallwood.PlainRDP";
 
 fn main() -> glib::ExitCode {
+    // And, run by ssh, asks its questions in the app.
+    if let Some(code) = sshkeys::askpass::main() {
+        return code;
+    }
     // The same binary runs each embedded session's helper process.
     match std::env::args().nth(1).as_deref() {
         Some("--session") => rdp::helper::main(),

@@ -28,6 +28,10 @@ make icon SRC=img.png  # regenerate the 48 px and larger icons from a square ima
 | `src/rdp/ipc.rs`    | Messages between the app and a helper                |
 | `src/rdp/picture.rs`| Clipboard pictures (DIB ⇄ PNG)                       |
 | `native/session.c`  | The libfreerdp client the helper runs                |
+| `src/sshkeys/`      | Use My SSH Keys: the `ssh` beside a session, agents, |
+|                     | ssh's questions, saying when a key is used, and      |
+|                     | the script run remotely                              |
+| `src/window/keys.rs`| The same in a session's tab: questions, messages     |
 | `src/avatar.rs`     | Avatars, status dots, loading `src/style.css`        |
 | `src/editor.rs`     | The connection editor                                |
 | `src/prompt.rs`     | The sign-in prompt                                   |
@@ -52,6 +56,11 @@ Each embedded session runs libfreerdp in a child process (`plainrdp
 --session`), so a crash in one ends only that session. The two talk in JSON
 lines over the child's stdin and stdout (`src/rdp/ipc.rs`), and the child puts
 the desktop in shared memory for the app to draw.
+
+`ssh` gets its questions answered the same way: it runs PlainRDP as its
+askpass, which passes each question to the app over a private socket.
+`tools/test-ssh-keys.sh` tests key sharing against a real SSH server on a local
+port, run as you.
 
 ## Branding
 
