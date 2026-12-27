@@ -36,6 +36,8 @@ pub(super) struct Tab {
     /// The session wouldn't type the desktop login's username, so the
     /// password that would follow isn't typed either.
     pub type_refused: bool,
+    /// Shares SSH keys with the session until it ends.
+    pub keys: Option<super::keys::Sharing>,
 }
 
 /// A tab strip, made to sit in a header bar in place of the title, and
@@ -353,7 +355,7 @@ impl Window {
         self.tabs.borrow().iter().find(|(_, t)| &t.page == page).map(|(k, _)| k.clone())
     }
 
-    fn key_of_id(&self, id: u64) -> Option<String> {
+    pub(super) fn key_of_id(&self, id: u64) -> Option<String> {
         self.tabs.borrow().iter().find(|(_, t)| t.id == id).map(|(k, _)| k.clone())
     }
 
@@ -362,7 +364,7 @@ impl Window {
     }
 
     /// The tab strip a page is in: the main window's or a window of its own.
-    fn view_of(&self, page: &adw::TabPage) -> Option<adw::TabView> {
+    pub(super) fn view_of(&self, page: &adw::TabPage) -> Option<adw::TabView> {
         self.views.borrow().iter().find(|v| (0..v.n_pages()).any(|i| &v.nth_page(i) == page)).cloned()
     }
 
@@ -407,7 +409,7 @@ impl Window {
         self.next_tab_id.set(id);
         self.tabs
             .borrow_mut()
-            .insert(key, Tab { id, profile: p.clone(), page, stack, status, awaiting_picture: None, starting: false, type_refused: false });
+            .insert(key, Tab { id, profile: p.clone(), page, stack, status, awaiting_picture: None, starting: false, type_refused: false, keys: None });
     }
 
     /// Redraws a tab: its desktop, or what is happening instead.
@@ -501,6 +503,9 @@ impl Window {
         let session = self.embedded.borrow_mut().remove(key);
         if let Some(s) = session {
             s.disconnect();
+        }
+        if let Some(tab) = self.tabs.borrow_mut().get_mut(key) {
+            tab.keys = None;
         }
         if let Some(session) = self.sessions.borrow().get(key) {
             session.disconnect();
@@ -601,6 +606,7 @@ impl Window {
                 }
                 self.offer_clipboard();
                 self.wait_for_picture(key.clone());
+                self.share_keys(id);
                 self.refresh_tab(&key);
                 self.rebuild_rows();
             }
@@ -653,6 +659,7 @@ impl Window {
         self.embedded.borrow_mut().remove(key);
         if let Some(tab) = self.tabs.borrow_mut().get_mut(key) {
             tab.awaiting_picture = None;
+            tab.keys = None;
         }
         // The profile as it is now, if it was edited meanwhile.
         let p = self.profile_by_key(key).unwrap_or_else(|| p.clone());
@@ -882,7 +889,7 @@ impl Window {
     }
 
     /// The window a tab is in.
-    fn tab_window(&self, key: &str) -> Option<gtk::Widget> {
+    pub(super) fn tab_window(&self, key: &str) -> Option<gtk::Widget> {
         let page = self.tabs.borrow().get(key).map(|t| t.page.clone())?;
         self.view_of(&page).and_then(|v| v.root()).map(|r| r.upcast())
     }

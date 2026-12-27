@@ -136,6 +136,55 @@ pub fn clear_desktop_password(id: &str) {
     }
 }
 
+// -- SSH passwords -------------------------------------------------------------
+//
+// For sharing SSH keys (see `sshkeys`), when neither a key nor the desktop
+// login signs in. Kept by connection id too.
+
+const SSH_SCHEMA: &str = "io.github.jed_smallwood.PlainRDP.SshPassword";
+
+fn ssh_schema() -> Schema {
+    // The account, so a password isn't sent to another after an edit.
+    let attrs = HashMap::from([("id", SchemaAttributeType::String), ("account", SchemaAttributeType::String)]);
+    Schema::new(SSH_SCHEMA, SchemaFlags::NONE, attrs)
+}
+
+pub fn ssh_password(id: &str, account: &str) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    let attrs = HashMap::from([("id", id), ("account", account)]);
+    match libsecret::password_lookup_sync(Some(&ssh_schema()), attrs, gtk::gio::Cancellable::NONE) {
+        Ok(found) => found.map(Into::into),
+        Err(err) => {
+            eprintln!("keyring lookup failed: {err}");
+            None
+        }
+    }
+}
+
+pub fn store_ssh_password(id: &str, account: &str, password: &str) -> Result<(), String> {
+    libsecret::password_store_sync(
+        Some(&ssh_schema()),
+        HashMap::from([("id", id), ("account", account)]),
+        Some(libsecret::COLLECTION_DEFAULT),
+        &format!("SSH password for {account}"),
+        password,
+        gtk::gio::Cancellable::NONE,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Clears a connection's SSH passwords, for any account.
+pub fn clear_ssh_passwords(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    if let Err(err) = libsecret::password_clear_sync(Some(&ssh_schema()), HashMap::from([("id", id)]), gtk::gio::Cancellable::NONE) {
+        eprintln!("keyring clear failed: {err}");
+    }
+}
+
 /// The username (None to type the password only) and password to type
 /// into the remote desktop's login screen. May read a password manager,
 /// which can wait for an unlock: call it off the main thread.

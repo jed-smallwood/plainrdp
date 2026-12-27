@@ -63,6 +63,10 @@ It connects to Windows PCs, GNOME Remote Desktop and other RDP servers.
 - **Types the second login for you.** If the remote desktop has a login screen
   of its own, such as GNOME's, **Ctrl+Alt+L** types a saved username and
   password into it. Set it up under Edit Connection → General → Desktop Login.
+- **Git with the keys you have here.** Turn on **Use My SSH Keys** for a Linux
+  computer, and Git there signs in with your keys from Proton Pass, 1Password or
+  your system's SSH agent while you're connected. The keys never leave this
+  computer. See [Use your SSH keys remotely](#use-your-ssh-keys-remotely).
 - **Your connections are yours.** Each one is a standard `.rdp` file. Import the
   ones you have, and export them whenever you like.
 - **No accidental goodbyes.** Closing the app asks before it ends the sessions
@@ -145,6 +149,30 @@ One known issue: with GNOME Remote Desktop's remote login (GDM), the SDL client
 sends its multi-monitor layout too early after you sign in, and the server
 ends the session. PlainRDP works around this by turning off "Match Window
 Size" for SDL multi-monitor sessions.
+
+## Use your SSH keys remotely
+
+With **Edit Connection → Advanced → Use My SSH Keys** on, `git push` in the
+remote desktop works without any key or password manager there. PlainRDP runs
+`ssh` beside the session and forwards an SSH agent from this computer, which
+does the signing.
+
+- It uses the keys in Proton Pass, 1Password (with its SSH agent turned on) and
+  this computer's own SSH agent, all together.
+- The remote computer needs to run Linux and an SSH server that allows agent
+  forwarding (most do). PlainRDP signs in with your own SSH setup if it can, and
+  otherwise with the connection's desktop login or a password it asks for.
+- It looks for that server at the computer's own address, on SSH's usual port.
+  If it's elsewhere, enter an address, a port, both (`r2d2:2222`), or a name from
+  your `~/.ssh/config` under **SSH Address or Port**.
+- The first time, it asks to add `~/.ssh/plainrdp.conf` there and a line for it
+  at the top of `~/.ssh/config`. They only matter while you're connected, and
+  only for sign-ins as `git`, as Git hosts use.
+- PlainRDP shows a message each time a key is used, saying which computer, which
+  key and what for. It doesn't ask first, so while you're connected, programs in
+  your account there and the computer's administrators can use your keys too.
+  Leave this off for computers you don't trust with that.
+- It works for sessions in tabs. Signing commits with SSH keys isn't covered.
 
 ## Where things live
 

@@ -224,6 +224,11 @@ pub fn needs_proton_sign_in(error: &str) -> bool {
     error.starts_with(SIGNED_OUT)
 }
 
+/// The message for what pass-cli says when it has no session.
+pub fn signed_out(output: &str) -> Option<String> {
+    output.contains("requires an authenticated client").then(|| format!("{SIGNED_OUT} Sign in to use its items."))
+}
+
 pub fn pass_cli() -> Result<PathBuf, String> {
     pass_tool()
 }
@@ -246,8 +251,8 @@ fn pass(tool: &Path, args: &[&str]) -> Result<String, String> {
     }
     let err = String::from_utf8_lossy(&out.stderr);
     let err = err.trim();
-    if err.contains("requires an authenticated client") {
-        return Err(format!("{SIGNED_OUT} Sign in to use its items."));
+    if let Some(message) = signed_out(err) {
+        return Err(message);
     }
     let err = err.strip_prefix("Error:").unwrap_or(err).trim();
     let err = if err.is_empty() { "the CLI failed without saying why" } else { err };
