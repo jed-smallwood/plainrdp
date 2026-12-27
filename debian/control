@@ -22,6 +22,7 @@ Depends: ${shlibs:Depends},
          ${misc:Depends}
 Recommends: freerdp3-sdl | freerdp3-x11,
             fuse3,
+            openssh-client,
             gnome-keyring | kwalletmanager
 Description: remote desktop for Linux
  Connect to a remote desktop from GNOME. Type a computer name to start, save
