@@ -37,6 +37,8 @@ pub struct Window {
     hint: gtk::Label,
     rail_add: gtk::Button,
     compact_button: gtk::Button,
+    sidebar_header: adw::HeaderBar,
+    menu_button: gtk::MenuButton,
     page: adw::Bin,
     /// The sidebar shows only avatars.
     compact: Cell<bool>,
@@ -134,8 +136,8 @@ impl Window {
             .menu_model(&menu)
             .primary(true)
             .build();
-        let sidebar_header = adw::HeaderBar::builder().title_widget(&gtk::Box::new(gtk::Orientation::Horizontal, 0)).build();
-        sidebar_header.pack_end(&menu_button);
+        // apply_sidebar_mode puts the menu button in it.
+        let sidebar_header = adw::HeaderBar::new();
 
         let quick = gtk::Entry::builder()
             .placeholder_text("Quick Connect")
@@ -259,6 +261,8 @@ impl Window {
             hint,
             rail_add,
             compact_button,
+            sidebar_header,
+            menu_button,
             page,
             compact: Cell::new(compact_flag().exists()),
             row_keys: RefCell::new(Vec::new()),
@@ -610,6 +614,17 @@ impl Window {
         self.quick.set_visible(!compact);
         self.heading.set_visible(!compact);
         self.rail_add.set_visible(compact);
+        // The menu button is in line with the avatars, or at the end.
+        self.sidebar_header.set_title_widget(None::<&gtk::Widget>);
+        if self.menu_button.parent().is_some() {
+            self.sidebar_header.remove(&self.menu_button);
+        }
+        if compact {
+            self.sidebar_header.set_title_widget(Some(&self.menu_button));
+        } else {
+            self.sidebar_header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+            self.sidebar_header.pack_end(&self.menu_button);
+        }
         let (icon, tip) = if compact { ("pan-end-symbolic", "Show Full Sidebar") } else { ("pan-start-symbolic", "Show Only Avatars") };
         self.compact_button.set_icon_name(icon);
         self.compact_button.set_tooltip_text(Some(tip));
