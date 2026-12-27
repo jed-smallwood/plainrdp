@@ -60,6 +60,18 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.0" date="2026-12-26">
+      <description>
+        <p>Git on a remote Linux computer can use the SSH keys on this one:</p>
+        <ul>
+          <li>Turn on Use My SSH Keys, and Git there signs in with your keys from Proton Pass, 1Password or your system's SSH agent while you're connected</li>
+          <li>Leaving full screen returns a tab to the main window</li>
+          <li>Entering full screen says which keys leave it</li>
+          <li>Logging off the remote computer, or being idle too long, is no longer shown as a failed connection</li>
+          <li>The menu button lines up with the rest of the compact sidebar</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-22">
       <description>
         <p>Sessions now open in tabs inside PlainRDP, in a redesigned main window with a new look:</p>
