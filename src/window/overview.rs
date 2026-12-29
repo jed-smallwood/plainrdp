@@ -2,8 +2,8 @@
 //! connection is chosen. A grid of every open session's picture, kept up to
 //! date a few times a second; click one to go to it. It can have a
 //! background picture, like a desktop's, chosen with the button in its
-//! corner, its right-click menu or the main menu. The PlainRDP logo sits
-//! beside the button.
+//! corner, its right-click menu or the main menu, and the sessions' pictures
+//! can let some of it through. The PlainRDP logo sits beside the button.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -67,13 +67,10 @@ impl Overview {
         root.add_overlay(&scroller);
         let empty = adw::Bin::builder().halign(gtk::Align::Center).valign(gtk::Align::Center).build();
         root.add_overlay(&empty);
-        let menu = gio::Menu::new();
-        menu.append(Some("Choose Background Picture…"), Some("win.overview-background"));
-        menu.append(Some("Remove Background Picture"), Some("win.remove-overview-background"));
         let button = gtk::MenuButton::builder()
             .icon_name("image-x-generic-symbolic")
             .tooltip_text("Background Picture")
-            .menu_model(&menu)
+            .menu_model(&background_menu())
             .direction(gtk::ArrowType::Up)
             .halign(gtk::Align::End)
             .valign(gtk::Align::End)
@@ -116,6 +113,39 @@ fn follow_colour_scheme(logo: &gtk::Picture) {
     style.connect_dark_notify(update);
 }
 
+/// The menu of the corner button and of a right-click.
+fn background_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    menu.append(Some("Choose Background Picture…"), Some("win.overview-background"));
+    menu.append(Some("Remove Background Picture"), Some("win.remove-overview-background"));
+    let opacity = gio::Menu::new();
+    for percent in TILE_OPACITIES {
+        opacity.append(Some(&format!("{percent}%")), Some(&format!("win.overview-tile-opacity({percent})")));
+    }
+    let section = gio::Menu::new();
+    section.append_submenu(Some("Tile Opacity"), &opacity);
+    menu.append_section(None, &section);
+    menu
+}
+
+/// How solid the sessions' pictures can be over a background picture, in
+/// percent. The first is the default.
+const TILE_OPACITIES: [i32; 4] = [100, 85, 80, 75];
+
+/// Remembers the tile opacity chosen.
+fn tile_opacity_file() -> PathBuf {
+    glib::user_config_dir().join("plainrdp").join("overview-tile-opacity")
+}
+
+fn load_tile_opacity() -> i32 {
+    parse_tile_opacity(&std::fs::read_to_string(tile_opacity_file()).unwrap_or_default())
+}
+
+/// Anything but one of the choices is the default.
+fn parse_tile_opacity(saved: &str) -> i32 {
+    saved.trim().parse().ok().filter(|p| TILE_OPACITIES.contains(p)).unwrap_or(TILE_OPACITIES[0])
+}
+
 /// The background picture: a copy of the one chosen, named
 /// `overview-background` with the original's extension.
 fn background_path() -> Option<PathBuf> {
@@ -151,11 +181,28 @@ impl Window {
             this.select_tab(&key);
         });
 
+        // Tile Opacity: a choice of one, ticked in the menus.
+        let action = gio::SimpleAction::new_stateful(
+            "overview-tile-opacity",
+            Some(glib::VariantTy::INT32),
+            &load_tile_opacity().to_variant(),
+        );
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |action, choice| {
+            let (Some(this), Some(percent)) = (weak.upgrade(), choice.and_then(|c| c.get::<i32>())) else { return };
+            action.set_state(&percent.to_variant());
+            let file = tile_opacity_file();
+            let saved =
+                file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, percent.to_string()));
+            if let Err(e) = saved {
+                eprintln!("couldn't remember the tile opacity in {}: {e}", file.display());
+            }
+            this.rebuild_overview();
+        });
+        self.window.add_action(&action);
+
         // Right-click: the background picture.
-        let menu = gio::Menu::new();
-        menu.append(Some("Choose Background Picture…"), Some("win.overview-background"));
-        menu.append(Some("Remove Background Picture"), Some("win.remove-overview-background"));
-        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        let popover = gtk::PopoverMenu::from_model(Some(&background_menu()));
         popover.set_parent(&self.overview.root);
         popover.set_has_arrow(false);
         popover.set_halign(gtk::Align::Start);
@@ -214,6 +261,10 @@ impl Window {
             .css_classes(["overview-thumb", &format!("thumb-{}", p.palette_entry().0)])
             .build();
         frame.append(&thumb);
+        // The name under it stays as it is, to be easy to read.
+        if frosted {
+            frame.set_opacity(f64::from(self.tile_opacity()) / 100.0);
+        }
         let picture = gtk::Overlay::builder().child(&frame).build();
         // No picture (yet, or any more): who it is instead.
         if live && let Some(s) = &session {
@@ -272,16 +323,39 @@ impl Window {
         self.rebuild_overview();
     }
 
-    /// Removing the background is offered only when there is one.
+    /// Removing the background, and seeing it through the tiles, are offered
+    /// only when there is one.
     pub(super) fn update_background_actions(&self) {
-        if let Some(action) = self.window.lookup_action("remove-overview-background").and_downcast::<gio::SimpleAction>() {
-            action.set_enabled(background_path().is_some());
+        let any = background_path().is_some();
+        for name in ["remove-overview-background", "overview-tile-opacity"] {
+            if let Some(action) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(any);
+            }
         }
+    }
+
+    fn tile_opacity(&self) -> i32 {
+        self.window.action_state("overview-tile-opacity").and_then(|s| s.get()).unwrap_or(TILE_OPACITIES[0])
     }
 
     pub(super) fn alert(&self, heading: &str, body: &str) {
         let dialog = adw::AlertDialog::builder().heading(heading).body(body).build();
         dialog.add_response("close", "Close");
         dialog.present(Some(&self.window));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_offered_opacities() {
+        for percent in TILE_OPACITIES {
+            assert_eq!(parse_tile_opacity(&format!("{percent}\n")), percent);
+        }
+        for bad in ["", "0", "50", "101", "-85", "85%", "solid"] {
+            assert_eq!(parse_tile_opacity(bad), 100, "{bad:?}");
+        }
     }
 }

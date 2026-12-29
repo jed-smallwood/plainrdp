@@ -30,7 +30,8 @@ It connects to Windows PCs, GNOME Remote Desktop and other RDP servers.
 ## The fun parts
 
 - **See everything at once.** The Overview shows every open session, live, in a
-  grid. Click one to jump in, and put your own picture behind it all.
+  grid. Click one to jump in, and put your own picture behind it all. The
+  tiles can be made see-through to show more of it.
 - **Sessions are tabs.** They live in the title bar, so the remote desktop gets
   the rest of the window and follows its size. Drag a tab out to put it on
   another monitor, and close its window to put it back. **Ctrl+Alt+Enter** makes
