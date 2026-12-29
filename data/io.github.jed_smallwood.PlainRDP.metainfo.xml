@@ -60,6 +60,15 @@
   </branding>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-28">
+      <description>
+        <p>See more of your background picture in the Overview:</p>
+        <ul>
+          <li>Tile Opacity, in the Overview's background picture menu, lets the picture show through the sessions' tiles</li>
+          <li>With FreeRDP 3.35 or later, PlainRDP says when a session ended because the remote computer is shutting down or restarting</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-26">
       <description>
         <p>Git on a remote Linux computer can use the SSH keys on this one:</p>
