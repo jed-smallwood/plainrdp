@@ -278,11 +278,20 @@ pub fn classify(exit: Exit, log: &str, host: &str) -> Ending {
         .any(|m| log.contains(m));
 
     let notice = |s: &str| Ending::Notice(s.to_string());
+    // From FreeRDP 3.35.1, 12 is a shutdown in the SDL client but still a
+    // sign-out in the X11 one, which has no codes for the newer reasons (255).
+    // The log names the reason in both.
+    if matches!(code, 12 | 13 | 255) {
+        if let Some(text) = server_going_away(last_errinfo(log)) {
+            return notice(text);
+        }
+    }
     match code {
         0 | 11 | 145 => Ending::Normal,
         1 => notice("The remote computer ended the session"),
         2 | 12 => notice("Signed out of the remote computer"),
         3 => notice("Disconnected after being idle"),
+        13 => notice("The remote computer is restarting"),
         4 => notice("Disconnected: sign-in took too long"),
         5 => notice("Disconnected: the session was opened from somewhere else"),
         7 => error("Connection Refused", format!("{host} didn't allow the connection."), false, log),
@@ -305,6 +314,25 @@ pub fn classify(exit: Exit, log: &str, host: &str) -> Ending {
         143 => error("Secure Connection Failed", format!("Couldn't set up an encrypted connection to {host}."), false, log),
         _ if auth_in_log => error("Sign-in Failed", "The username or password is incorrect.".into(), true, log),
         _ => error("Connection Failed", format!("FreeRDP stopped with exit code {code}."), false, log),
+    }
+}
+
+/// The last disconnect reason named in a client's log, e.g.
+/// "ERRINFO_LOGOFF_BY_USER". Earlier ones may be from before a reconnect.
+fn last_errinfo(log: &str) -> &str {
+    let Some(start) = log.rfind("ERRINFO_") else { return "" };
+    let name = &log[start..];
+    let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(name.len());
+    &name[..end]
+}
+
+/// What to say for the disconnect reasons FreeRDP 3.35 added.
+fn server_going_away(reason: &str) -> Option<&'static str> {
+    match reason {
+        "ERRINFO_SERVER_SHUTDOWN" => Some("The remote computer is shutting down"),
+        "ERRINFO_SERVER_REBOOT" => Some("The remote computer is restarting"),
+        "ERRINFO_IDLE_SESSION_LIMIT" => Some("Disconnected after being idle"),
+        _ => None,
     }
 }
 
@@ -375,6 +403,9 @@ pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str) 
         }
         if info_name.is_empty() || info(&["ERRINFO_SUCCESS", "ERRINFO_NONE", "RPC_INITIATED_DISCONNECT_BY_USER"]) {
             return Ending::Normal;
+        }
+        if let Some(text) = server_going_away(info_name) {
+            return notice(text);
         }
         if info(&["IDLE_TIMEOUT"]) {
             return notice("Disconnected after being idle");
@@ -592,6 +623,9 @@ mod tests {
         notice("ERRINFO_RPC_INITIATED_LOGOFF", "Signed out");
         notice("ERRINFO_RPC_INITIATED_DISCONNECT", "ended the session");
         notice("ERRINFO_IDLE_TIMEOUT", "idle");
+        notice("ERRINFO_IDLE_SESSION_LIMIT", "idle");
+        notice("ERRINFO_SERVER_SHUTDOWN", "shutting down");
+        notice("ERRINFO_SERVER_REBOOT", "restarting");
         notice("ERRINFO_LOGON_TIMEOUT", "too long");
         notice("ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION", "somewhere else");
         assert!(matches!(c("ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER"), Ending::Normal));
@@ -651,6 +685,19 @@ mod tests {
         assert!(matches!(classify(Exit::Code(140), "", "h"), Ending::Error { auth: false, .. }));
         assert!(matches!(classify(Exit::Code(200), "ERRCONNECT_LOGON_FAILURE", "h"), Ending::Error { auth: true, .. }));
         assert!(matches!(classify(Exit::Unknown, "", "h"), Ending::Error { auth: false, .. }));
+
+        let notice = |code, log: &str, text: &str| {
+            let ending = classify(Exit::Code(code), log, "h");
+            assert!(matches!(ending, Ending::Notice(ref n) if n.contains(text)), "{code} {log}: {ending:?}");
+        };
+        notice(12, "", "Signed out");
+        notice(12, "ERRINFO_LOGOFF_BY_USER (0x0000000C):", "Signed out");
+        notice(12, "ERRINFO_SERVER_SHUTDOWN (0x00000019):", "shutting down");
+        notice(12, "ERRINFO_SERVER_REBOOT (0x1A)\nERRINFO_LOGOFF_BY_USER (0xC)", "Signed out");
+        notice(13, "", "restarting");
+        notice(255, "ERRINFO_SERVER_REBOOT (0x0000001A):", "restarting");
+        notice(255, "ERRINFO_IDLE_SESSION_LIMIT", "idle");
+        assert!(matches!(classify(Exit::Code(255), "", "h"), Ending::Error { .. }));
     }
 
     #[test]
