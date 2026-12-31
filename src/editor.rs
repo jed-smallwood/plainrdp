@@ -342,7 +342,7 @@ pub fn open(
         ssh_server,
         group(
             "FreeRDP",
-            "Additional command-line options passed to FreeRDP, such as /gfx:AVC444.",
+            "Additional command-line options passed to FreeRDP, such as -wallpaper.",
             &[client.upcast_ref(), extra.upcast_ref()],
         ),
     ]);

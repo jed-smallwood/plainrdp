@@ -53,6 +53,8 @@ pub struct PrCallbacks {
 unsafe extern "C" {
     /// From libfreerdp itself, so it names the library actually loaded.
     pub fn freerdp_get_version_string() -> *const c_char;
+    /// The options libfreerdp was built with, e.g. "... WITH_GFX_H264=ON ...".
+    pub fn freerdp_get_build_config() -> *const c_char;
     /// The name FreeRDP files things under, e.g. its folders of copied files.
     pub fn freerdp_getApplicationDetailsString() -> *const c_char;
     pub fn pr_new(argc: c_int, argv: *mut *mut c_char, cb: *const PrCallbacks) -> *mut PrContext;

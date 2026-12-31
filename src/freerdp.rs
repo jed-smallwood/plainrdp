@@ -198,7 +198,8 @@ pub fn build_args(
         name.len() < a.len() && (name == "gfx" || name.starts_with("gfx:"))
     });
     if !gfx_in_extra {
-        args.push("/gfx".into());
+        let h264 = kind == Kind::Embedded && crate::rdp::has_h264();
+        args.push(gfx_arg(h264).into());
     }
     args.extend(extra);
 
@@ -207,6 +208,13 @@ pub fn build_args(
         return Err(format!("{shown} can't contain a line break."));
     }
     Ok(args)
+}
+
+/// The graphics pipeline option to pass by default. FreeRDP rejects the codec
+/// names if it was built without H.264, and only offers H.264 to current
+/// servers when both are named.
+fn gfx_arg(h264: bool) -> &'static str {
+    if h264 { "/gfx:AVC444,AVC420" } else { "/gfx" }
 }
 
 /// How a session ended, in terms the UI can act on.
@@ -659,6 +667,8 @@ mod tests {
         assert!(!off.iter().any(|a| a == "/gfx"));
         let low = build_args(&Profile { extra_args: String::new(), color_depth: 16, ..p.clone() }, Kind::Sdl, None, (1, 1)).unwrap();
         assert!(low.iter().any(|a| a == "/gfx"), "gfx is requested at every colour depth");
+        let tab = build_args(&Profile { extra_args: String::new(), ..p.clone() }, Kind::Embedded, None, (1, 1)).unwrap();
+        assert!(tab.iter().any(|a| a == gfx_arg(crate::rdp::has_h264())), "tabs use H.264 if the library has it");
         assert!(build_args(&Profile { extra_args: "'oops".into(), ..p.clone() }, Kind::Sdl, None, (1, 1)).is_err());
         assert!(build_args(&p, Kind::Sdl, Some("a\nb"), (1, 1)).is_err());
     }
