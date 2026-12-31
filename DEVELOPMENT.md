@@ -6,6 +6,7 @@ development packages (see [Build from source](README.md#build-from-source)).
 ```sh
 cargo run              # run from the source tree
 cargo test             # .rdp parsing, argument building, exit-code mapping
+make SLIM=1            # link a slim FreeRDP with H.264 (tools/build-freerdp.sh)
 make icon SRC=img.png  # regenerate the 48 px and larger icons from a square image
 ```
 
@@ -61,6 +62,12 @@ the desktop in shared memory for the app to draw.
 askpass, which passes each question to the app over a private socket.
 `tools/test-ssh-keys.sh` tests key sharing against a real SSH server on a local
 port, run as you.
+
+By default the app links the system's FreeRDP. `tools/build-freerdp.sh` builds
+a slim, static one in `target/freerdp`, and `PLAINRDP_FREERDP_DIR` points
+`build.rs` at it; `make SLIM=1` does both. The PPA packages use the system's.
+The script pins a FreeRDP release and its commit: raise both when a new one
+comes out, since that's the only way its security fixes get in.
 
 ## Branding
 

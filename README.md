@@ -104,6 +104,22 @@ make install
 This installs to `~/.local`. Launch **PlainRDP** from the app grid or run
 `plainrdp`. To remove it, run `make uninstall`.
 
+#### With H.264 video
+
+Ubuntu's FreeRDP is built without H.264. `make install SLIM=1` instead builds
+the latest FreeRDP with it, cut down to what PlainRDP uses, and puts it inside
+the app. It needs a few more packages:
+
+```sh
+sudo apt install git cmake ninja-build libssl-dev zlib1g-dev libicu-dev \
+    libcairo2-dev libopus-dev libopenh264-dev libpulse-dev libcups2-dev \
+    libfuse3-dev libpcsclite-dev libkrb5-dev
+```
+
+System updates don't reach this copy of FreeRDP, so update PlainRDP and build
+it again to get its security fixes. Sessions in FreeRDP's own window still use
+the system's.
+
 ## Keyboard shortcuts
 
 In the main window:

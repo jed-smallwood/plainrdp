@@ -5,8 +5,15 @@ DESTDIR ?=
 APP_ID = io.github.jed_smallwood.PlainRDP
 ICON_SIZES = 16 32 48 64 128 256 512
 
+# SLIM=1 links a slim FreeRDP of our own, with H.264, instead of the system's.
+SLIM ?=
+
 build:
+ifeq ($(SLIM),1)
+	dir=$$(tools/build-freerdp.sh) && PLAINRDP_FREERDP_DIR="$$dir" cargo build --release
+else
 	cargo build --release
+endif
 
 install: build install-files
 	-gtk4-update-icon-cache -q -t -f $(PREFIX)/share/icons/hicolor 2>/dev/null || true

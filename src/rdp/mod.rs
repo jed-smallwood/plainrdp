@@ -13,3 +13,9 @@ pub mod view;
 pub fn freerdp_version() -> String {
     unsafe { native::from_c(native::freerdp_get_version_string()) }
 }
+
+/// Whether the FreeRDP library can decode H.264. Ubuntu's can't.
+pub fn has_h264() -> bool {
+    let config = unsafe { native::from_c(native::freerdp_get_build_config()) };
+    config.split_whitespace().any(|option| option == "WITH_GFX_H264=ON")
+}
