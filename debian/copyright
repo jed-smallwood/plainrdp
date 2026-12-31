@@ -18,6 +18,13 @@ Comment: Rust dependencies (gtk4-rs, libadwaita-rs, libsecret-rs and their
  Unicode-3.0) and one crate offered under Unlicense OR MIT. Each crate's own
  license files are included in its directory.
 
+Files: freerdp/*
+Copyright: The FreeRDP authors; see the notices in each file.
+License: Apache-2.0
+Comment: FreeRDP is bundled, and linked into the app, to have H.264 support.
+ Some of its files are under other permissive licenses, as they say. Its own
+ license file is freerdp/LICENSE.
+
 License: MIT
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal

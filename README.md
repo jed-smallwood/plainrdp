@@ -92,8 +92,11 @@ sudo apt install plainrdp
 PlainRDP is written in Rust with GTK 4 and libadwaita. On Ubuntu:
 
 ```sh
-sudo apt install freerdp3-x11 freerdp3-sdl freerdp3-dev pkg-config \
-    build-essential libgtk-4-dev libadwaita-1-dev libsecret-1-dev
+sudo apt install build-essential git cmake ninja-build pkg-config \
+    libgtk-4-dev libadwaita-1-dev libsecret-1-dev \
+    libssl-dev zlib1g-dev libicu-dev libcairo2-dev libopus-dev \
+    libopenh264-dev libpulse-dev libcups2-dev libfuse3-dev \
+    libpcsclite-dev libkrb5-dev freerdp3-x11 freerdp3-sdl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # if you don't have Rust
 
 git clone https://github.com/jed-smallwood/plainrdp.git
@@ -104,21 +107,14 @@ make install
 This installs to `~/.local`. Launch **PlainRDP** from the app grid or run
 `plainrdp`. To remove it, run `make uninstall`.
 
-#### With H.264 video
+Ubuntu's FreeRDP is built without H.264 video, so this also downloads and
+builds a FreeRDP that has it, cut down to what PlainRDP uses, and puts it
+inside the app. System updates don't reach that copy: update PlainRDP and build
+it again to get FreeRDP's security fixes. The PPA's packages have it too.
+Sessions in FreeRDP's own window use Ubuntu's.
 
-Ubuntu's FreeRDP is built without H.264. `make install SLIM=1` instead builds
-the latest FreeRDP with it, cut down to what PlainRDP uses, and puts it inside
-the app. It needs a few more packages:
-
-```sh
-sudo apt install git cmake ninja-build libssl-dev zlib1g-dev libicu-dev \
-    libcairo2-dev libopus-dev libopenh264-dev libpulse-dev libcups2-dev \
-    libfuse3-dev libpcsclite-dev libkrb5-dev
-```
-
-System updates don't reach this copy of FreeRDP, so update PlainRDP and build
-it again to get its security fixes. Sessions in FreeRDP's own window still use
-the system's.
+To build with Ubuntu's FreeRDP instead, install `freerdp3-dev` and run
+`make install SLIM=0`.
 
 ## Keyboard shortcuts
 

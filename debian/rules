@@ -1,9 +1,12 @@
 #!/usr/bin/make -f
 # Launchpad builders have no network access, so the source package carries
 # all Rust dependencies in vendor/ (see packaging/build-source.sh), and cargo
-# is pointed at them by .cargo/config.toml.
+# is pointed at them by .cargo/config.toml. It also carries FreeRDP's source in
+# freerdp/, which tools/build-freerdp.sh builds and build.rs links in.
 
-export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+# Rust's linker can't read GCC's link-time-optimized libraries.
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
+export PLAINRDP_FREERDP_DIR = $(CURDIR)/debian/freerdp-build/prefix
 export CARGO_HOME = $(CURDIR)/debian/cargo-home
 export CARGO_TERM_COLOR = never
 
@@ -11,6 +14,8 @@ export CARGO_TERM_COLOR = never
 	dh $@
 
 override_dh_auto_build:
+	tools/build-freerdp.sh debian/freerdp-build || \
+		{ cat debian/freerdp-build/build.log; exit 1; }
 	cargo build --release --offline --locked
 
 override_dh_auto_test:
@@ -28,4 +33,4 @@ override_dh_clean:
 
 override_dh_auto_clean:
 	cargo clean --offline 2>/dev/null || true
-	rm -rf debian/cargo-home
+	rm -rf debian/cargo-home debian/freerdp-build

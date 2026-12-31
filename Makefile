@@ -5,11 +5,11 @@ DESTDIR ?=
 APP_ID = io.github.jed_smallwood.PlainRDP
 ICON_SIZES = 16 32 48 64 128 256 512
 
-# SLIM=1 links a slim FreeRDP of our own, with H.264, instead of the system's.
-SLIM ?=
+# Links a slim FreeRDP of our own, with H.264. SLIM=0 links the system's.
+SLIM ?= 1
 
 build:
-ifeq ($(SLIM),1)
+ifneq ($(SLIM),0)
 	dir=$$(tools/build-freerdp.sh) && PLAINRDP_FREERDP_DIR="$$dir" cargo build --release
 else
 	cargo build --release

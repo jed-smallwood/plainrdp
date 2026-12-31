@@ -10,7 +10,8 @@
 # Set UNSIGNED=1 for an unsigned local test build of any commit.
 #
 # Launchpad builds offline, so every Rust dependency is vendored into the
-# .orig tarball together with a .cargo/config.toml that points cargo at it.
+# .orig tarball together with a .cargo/config.toml that points cargo at it, and
+# so is the source of the FreeRDP that tools/build-freerdp.sh builds.
 # Output goes to target/ppa/. Nothing is uploaded; the script prints the
 # dput commands to run.
 
@@ -58,11 +59,15 @@ echo "==> Vendoring Rust dependencies"
 mkdir -p "$work/.cargo"
 (cd "$work" && cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml)
 
+echo "==> Adding FreeRDP's source"
+"$work/tools/build-freerdp.sh" --source "$work/freerdp"
+
 # Launchpad links with GNU ld, which is stricter about library order than the
 # linker rustup's toolchain uses.
 echo "==> Checking that it builds offline from the vendored sources"
-(cd "$work" && RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_HOME="$work/.cargo-home-check" cargo build --release --offline --locked --quiet)
-rm -r -- "$work/target" "$work/.cargo-home-check"
+freerdp=$("$work/tools/build-freerdp.sh" "$work/.freerdp-check")
+(cd "$work" && PLAINRDP_FREERDP_DIR="$freerdp" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_HOME="$work/.cargo-home-check" cargo build --release --offline --locked --quiet)
+rm -r -- "$work/target" "$work/.cargo-home-check" "$work/.freerdp-check"
 
 echo "==> Creating plainrdp_$version.orig.tar.xz"
 tar -C "$out" --exclude="plainrdp-$version/debian" --sort=name --owner=0 --group=0 \

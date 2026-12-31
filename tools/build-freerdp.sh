@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Builds a slim FreeRDP with only what PlainRDP's tabs use, plus H.264, as
-# static libraries for `make SLIM=1` to link into the app.
+# static libraries for `make` to link into the app.
 #
 #   tools/build-freerdp.sh [output folder]    (default: target/freerdp)
+#   tools/build-freerdp.sh --source <folder>  (only put the source there)
+#
+# Downloads the source, unless it's in freerdp/, where
+# packaging/build-source.sh puts it for Launchpad's offline builds.
 #
 # Prints the folder to set PLAINRDP_FREERDP_DIR to. Does nothing if this
 # version is already built there with these options. FreeRDP's fixes only
@@ -14,6 +18,34 @@ version=3.35.1
 commit=99feb58123c83346e5135378928383dd556ade0b
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+url=https://github.com/FreeRDP/FreeRDP.git
+
+# Downloads the pinned release into $1, and checks that it's the right commit.
+download() {
+    if [ ! -d "$1" ]; then
+        echo "==> Downloading FreeRDP $version" >&2
+        git -c advice.detachedHead=false clone -q --depth 1 --branch "$version" "$url" "$1" >&2
+    fi
+    if [ "$(git -C "$1" rev-parse HEAD)" != "$commit" ]; then
+        echo "$1 isn't FreeRDP $version as expected ($commit)." >&2
+        exit 1
+    fi
+}
+
+if [ "${1:-}" = --source ]; then
+    dest=${2:?give the folder to put the source in}
+    mkdir -p "$dest"
+    clone=$(mktemp -d)
+    trap 'rm -rf -- "$clone"' EXIT
+    download "$clone/freerdp"
+    git -C "$clone/freerdp" archive HEAD | tar -x -C "$dest"
+    # FreeRDP reads its revision from this when there's no Git repository.
+    echo "$commit" >"$dest/.source_version"
+    exit
+fi
+
+bundled=$repo/freerdp
+[ -f "$bundled/CMakeLists.txt" ] || bundled=
 out=${1:-$repo/target/freerdp}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -24,7 +56,9 @@ packages=(git cmake ninja-build pkg-config libssl-dev zlib1g-dev libicu-dev
     libfuse3-dev libpcsclite-dev libkrb5-dev)
 
 missing=()
-for tool in git cmake ninja pkg-config; do
+tools=(cmake ninja pkg-config)
+[ -n "$bundled" ] || tools+=(git)
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || missing+=("$tool")
 done
 # FreeRDP quietly leaves some of these out if they're missing.
@@ -34,6 +68,7 @@ done
 if [ ${#missing[@]} -gt 0 ]; then
     echo "Missing: ${missing[*]}. On Ubuntu, install what this needs with:" >&2
     echo "  sudo apt install ${packages[*]}" >&2
+    echo "Or use the system's FreeRDP, without H.264: add SLIM=0 to the make command." >&2
     exit 1
 fi
 
@@ -72,15 +107,15 @@ if [ "$(cat "$prefix/plainrdp-build" 2>/dev/null)" = "$stamp" ]; then
     exit
 fi
 
-src=$out/freerdp-$version
-if [ ! -d "$src" ]; then
-    echo "==> Downloading FreeRDP $version" >&2
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "$version" \
-        https://github.com/FreeRDP/FreeRDP.git "$src" >&2
-fi
-if [ "$(git -C "$src" rev-parse HEAD)" != "$commit" ]; then
-    echo "$src isn't FreeRDP $version as expected ($commit)." >&2
-    exit 1
+if [ -n "$bundled" ]; then
+    src=$bundled
+    if [ "$(cat "$src/.source_version")" != "$commit" ]; then
+        echo "$src isn't FreeRDP $version as expected ($commit)." >&2
+        exit 1
+    fi
+else
+    src=$out/freerdp-$version
+    download "$src"
 fi
 
 echo "==> Building FreeRDP $version (log: $out/build.log)" >&2
