@@ -214,7 +214,7 @@ impl Window {
             .tooltip_text("Show Sidebar (F9)")
             .action_name("win.toggle-sidebar")
             .build();
-        let (tab_bar, tab_view) = tabs::tab_area();
+        let (tab_bar, tab_view, tab_actions) = tabs::tab_area();
         // The tabs fill the title bar, the Overview's always first.
         let content_header = adw::HeaderBar::builder().title_widget(&fill::fill(&tab_bar)).build();
         content_header.pack_start(&toggle);
@@ -286,7 +286,7 @@ impl Window {
         });
         this.setup_overview();
         let main_view = this.tab_view.clone();
-        this.setup_view(&main_view);
+        this.setup_view(&main_view, &tab_actions);
         this.setup_tab_bar();
         this.setup_clipboard();
         this.setup_actions(app);
