@@ -2,11 +2,13 @@
 
 Building needs Rust 1.92 or newer plus the GTK 4, libadwaita and libsecret
 development packages (see [Build from source](README.md#build-from-source)).
+Running `cargo` directly links the system's FreeRDP, so it also needs
+`freerdp3-dev`.
 
 ```sh
 cargo run              # run from the source tree
 cargo test             # .rdp parsing, argument building, exit-code mapping
-make SLIM=1            # link a slim FreeRDP with H.264 (tools/build-freerdp.sh)
+make                   # release build with a slim FreeRDP that has H.264
 make icon SRC=img.png  # regenerate the 48 px and larger icons from a square image
 ```
 
@@ -63,11 +65,12 @@ askpass, which passes each question to the app over a private socket.
 `tools/test-ssh-keys.sh` tests key sharing against a real SSH server on a local
 port, run as you.
 
-By default the app links the system's FreeRDP. `tools/build-freerdp.sh` builds
+`cargo` links the system's FreeRDP by default. `tools/build-freerdp.sh` builds
 a slim, static one in `target/freerdp`, and `PLAINRDP_FREERDP_DIR` points
-`build.rs` at it; `make SLIM=1` does both. The PPA packages use the system's.
-The script pins a FreeRDP release and its commit: raise both when a new one
-comes out, since that's the only way its security fixes get in.
+`build.rs` at it; `make` does both, unless run with `SLIM=0`, and so do the PPA
+packages. The script pins a FreeRDP release and its commit. When FreeRDP
+publishes a security fix, raise both and release PlainRDP: that's the only way
+the fix reaches people.
 
 ## Branding
 
@@ -122,9 +125,9 @@ exactly that tag and the tag is on `origin/main`.
    ```
 
 3. Build the signed source packages (asks for the GPG key passphrase). The
-   script vendors the Rust crates, since Launchpad builds offline, checks that
-   the vendored tree builds, and writes packages for each supported Ubuntu
-   release to `target/ppa/`:
+   script vendors the Rust crates and FreeRDP, since Launchpad builds offline,
+   checks that the vendored tree builds, and writes packages for each supported
+   Ubuntu release to `target/ppa/`:
 
    ```sh
    DEBEMAIL=<email on your signing key> packaging/build-source.sh
