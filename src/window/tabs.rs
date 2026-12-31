@@ -41,8 +41,8 @@ pub(super) struct Tab {
 }
 
 /// A tab strip, made to sit in a header bar in place of the title, and
-/// its tabs.
-pub(super) fn tab_area() -> (adw::TabBar, adw::TabView) {
+/// its tabs, with the group for the tab menu's actions.
+pub(super) fn tab_area() -> (adw::TabBar, adw::TabView, gio::SimpleActionGroup) {
     let view = adw::TabView::builder().vexpand(true).build();
     let menu = gio::Menu::new();
     let first = gio::Menu::new();
@@ -65,13 +65,17 @@ pub(super) fn tab_area() -> (adw::TabBar, adw::TabView) {
     menu.append_section(None, &third);
     view.set_menu_model(Some(&menu));
     let bar = adw::TabBar::builder().view(&view).autohide(false).hexpand(true).css_classes(["inline"]).build();
-    (bar, view)
+    // The menu opens from the strip, which isn't inside the view. It only
+    // finds actions the strip had before it was put in a window.
+    let actions = gio::SimpleActionGroup::new();
+    bar.insert_action_group("tab", Some(&actions));
+    (bar, view, actions)
 }
 
 impl Window {
     /// Connects a tab strip's signals: closing, selecting, the tab menu,
     /// and dragging a tab out into a new window.
-    pub(super) fn setup_view(self: &Rc<Self>, view: &adw::TabView) {
+    pub(super) fn setup_view(self: &Rc<Self>, view: &adw::TabView, actions: &gio::SimpleActionGroup) {
         self.views.borrow_mut().push(view.clone());
 
         let weak = Rc::downgrade(self);
@@ -125,7 +129,6 @@ impl Window {
                 }
             }
         });
-        let actions = gio::SimpleActionGroup::new();
         let weak = Rc::downgrade(self);
         let group = actions.clone();
         view.connect_setup_menu(move |view, page| {
@@ -176,7 +179,6 @@ impl Window {
         });
         add("close", |this, key| this.close_tab(key));
         add("typelogin", |this, key| this.type_desktop_login(key));
-        view.insert_action_group("tab", Some(&actions));
     }
 
     /// Colours the line along each session tab's bottom, in every window,
@@ -248,8 +250,21 @@ impl Window {
     /// screen if it's only for that: `home` is the place in the main window
     /// its tab came from.
     fn new_tab_window(self: &Rc<Self>, full_screen: bool, home: Option<i32>) -> adw::TabView {
-        let (bar, view) = tab_area();
+        let (bar, view, actions) = tab_area();
         let header = adw::HeaderBar::builder().title_widget(&bar).build();
+        let back = gtk::Button::builder()
+            .label("Move to Main Window")
+            .tooltip_text("Move this tab back to the main window")
+            .build();
+        let (weak, tabs) = (Rc::downgrade(self), view.clone());
+        back.connect_clicked(move |_| {
+            let Some(this) = weak.upgrade() else { return };
+            if let Some(key) = tabs.selected_page().and_then(|p| this.key_of_page(&p)) {
+                this.attach(&key, i32::MAX);
+                this.window.present();
+            }
+        });
+        header.pack_start(&back);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&view));
@@ -290,7 +305,7 @@ impl Window {
             let name = page.as_ref().map(|p| p.title().to_string()).unwrap_or_default();
             window_title(view, &name);
         });
-        self.setup_view(&view);
+        self.setup_view(&view, &actions);
         let (weak, closing) = (Rc::downgrade(self), view.clone());
         window.connect_close_request(move |_| {
             // Tabs go back to the main window rather than ending.
