@@ -38,6 +38,8 @@ pub(super) struct Tab {
     pub type_refused: bool,
     /// Shares SSH keys with the session until it ends.
     pub keys: Option<super::keys::Sharing>,
+    /// For a tab on all monitors.
+    pub everywhere: super::spread::Everywhere,
 }
 
 /// A tab strip, made to sit in a header bar in place of the title, and
@@ -53,6 +55,7 @@ pub(super) fn tab_area() -> (adw::TabBar, adw::TabView, gio::SimpleActionGroup) 
     login.append(Some("_Type Desktop Login"), Some("tab.typelogin"));
     menu.append_section(None, &login);
     let second = gio::Menu::new();
+    second.append(Some("Use _All Monitors"), Some("tab.everywhere"));
     second.append(Some("Move to _New Window"), Some("tab.detach"));
     // Only in a window of its own.
     let attach = gio::MenuItem::new(Some("Move to _Main Window"), Some("tab.attach"));
@@ -139,6 +142,9 @@ impl Window {
             for name in group.list_actions() {
                 let enabled = match name.as_str() {
                     "typelogin" => key.as_deref().is_some_and(|k| this.can_type_login(k)),
+                    "everywhere" => key.as_deref().is_some_and(|k| {
+                        this.embedded.borrow().contains_key(k) && this.tab_profile(k).is_some_and(|p| this.can_be_everywhere(&p))
+                    }),
                     "attach" => key.is_some() && view != &this.tab_view,
                     _ => key.is_some(),
                 };
@@ -170,6 +176,10 @@ impl Window {
             }
         });
         add("disconnect", |this, key| this.disconnect_key(key));
+        add("everywhere", |this, key| {
+            let home = this.place_in_main(key);
+            this.go_everywhere(key, home);
+        });
         add("detach", |this, key| this.detach(key, false, None));
         add("attach", |this, key| this.attach(key, i32::MAX));
         add("log", |this, key| {
@@ -284,6 +294,11 @@ impl Window {
             toolbar.set_reveal_top_bars(!w.is_fullscreen());
             if !w.is_fullscreen() {
                 toasts.dismiss_all();
+                if let Some(this) = weak.upgrade()
+                    && let Some(key) = tabs.selected_page().and_then(|p| this.key_of_page(&p))
+                {
+                    this.stop_everywhere(&key);
+                }
                 if let Some(at) = home {
                     // Once the window is done changing.
                     let (weak, tabs) = (weak.clone(), tabs.clone());
@@ -311,6 +326,9 @@ impl Window {
             // Tabs go back to the main window rather than ending.
             if let Some(this) = weak.upgrade() {
                 while let Some(page) = (closing.n_pages() > 0).then(|| closing.nth_page(0)) {
+                    if let Some(key) = this.key_of_page(&page) {
+                        this.stop_everywhere(&key);
+                    }
                     let at = this.tab_view.n_pages();
                     closing.transfer_page(&page, &this.tab_view, at);
                 }
@@ -383,6 +401,12 @@ impl Window {
         self.views.borrow().iter().find(|v| (0..v.n_pages()).any(|i| &v.nth_page(i) == page)).cloned()
     }
 
+    /// Where a tab is in the main window's strip.
+    fn place_in_main(&self, key: &str) -> Option<i32> {
+        let page = self.tabs.borrow().get(key).map(|t| t.page.clone());
+        page.filter(|_| self.has_tab_in_main(key)).map(|p| self.tab_view.page_position(&p))
+    }
+
     pub(super) fn has_tab_in_main(&self, key: &str) -> bool {
         let page = self.tabs.borrow().get(key).map(|t| t.page.clone());
         page.is_some_and(|p| (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == p))
@@ -424,7 +448,7 @@ impl Window {
         self.next_tab_id.set(id);
         self.tabs
             .borrow_mut()
-            .insert(key, Tab { id, profile: p.clone(), page, stack, status, awaiting_picture: None, starting: false, type_refused: false, keys: None });
+            .insert(key, Tab { id, profile: p.clone(), page, stack, status, awaiting_picture: None, starting: false, type_refused: false, keys: None, everywhere: Default::default() });
     }
 
     /// Redraws a tab: its desktop, or what is happening instead.
@@ -506,6 +530,7 @@ impl Window {
 
     fn on_close_page(self: &Rc<Self>, page: &adw::TabPage) {
         let Some(key) = self.key_of_page(page) else { return };
+        self.stop_everywhere(&key);
         self.disconnect_key(&key);
         self.embedded.borrow_mut().remove(&key);
         self.tabs.borrow_mut().remove(&key);
@@ -515,6 +540,7 @@ impl Window {
 
     /// Ends a session, embedded or in FreeRDP's own window.
     pub(super) fn disconnect_key(self: &Rc<Self>, key: &str) {
+        self.gather(key);
         let session = self.embedded.borrow_mut().remove(key);
         if let Some(s) = session {
             s.disconnect();
@@ -540,7 +566,9 @@ impl Window {
         self.refresh_tab(&key);
         self.rebuild_rows();
         // Full screen means a window of its own, full screen.
-        if p.screen == ScreenMode::Fullscreen && self.has_tab_in_main(&key) {
+        if p.screen == ScreenMode::AllMonitors && self.has_tab_in_main(&key) && self.can_be_everywhere(&p) {
+            self.go_everywhere(&key, None);
+        } else if p.screen != ScreenMode::Window && self.has_tab_in_main(&key) {
             self.detach(&key, true, None);
         } else {
             self.select_tab(&key);
@@ -583,10 +611,11 @@ impl Window {
                 return self.report(p, Ending::Error { title: "Can't Connect".into(), message, auth: false });
             }
         };
+        let displays = self.displays_to_start_on(key);
         let id = self.tabs.borrow().get(key).map_or(0, |t| t.id);
         let weak = Rc::downgrade(self);
-        let sizing = Sizing { dynamic: p.dynamic_resolution && p.size.is_none() };
-        let started = Embedded::start(args, &freerdp::log_path(&p.name), sizing, move |event| {
+        let sizing = Sizing { dynamic: p.follows_tab() };
+        let started = Embedded::start(args, displays, &freerdp::log_path(&p.name), sizing, move |event| {
             if let Some(this) = weak.upgrade() {
                 this.on_session_event(id, event);
             }
@@ -622,6 +651,7 @@ impl Window {
                 self.offer_clipboard();
                 self.wait_for_picture(key.clone());
                 self.share_keys(id);
+                self.spread(&key, false);
                 self.refresh_tab(&key);
                 self.rebuild_rows();
             }
@@ -671,6 +701,7 @@ impl Window {
     }
 
     fn session_finished(self: &Rc<Self>, key: &str, p: &Profile, ending: Ending) {
+        self.gather(key);
         self.embedded.borrow_mut().remove(key);
         if let Some(tab) = self.tabs.borrow_mut().get_mut(key) {
             tab.awaiting_picture = None;
@@ -703,11 +734,19 @@ impl Window {
     }
 
     /// Full screen on or off. A tab in the main window goes to a window of
-    /// its own, full screen, and comes back when it leaves full screen.
+    /// its own, full screen, and comes back when it leaves full screen. It's
+    /// on all monitors if the connection says so.
     fn toggle_full_screen(self: &Rc<Self>, key: &str) {
+        if self.is_everywhere(key) {
+            return self.leave_everywhere(key);
+        }
+        let window = self.tab_window(key).and_downcast::<gtk::Window>();
+        let all = self.tab_profile(key).is_some_and(|p| p.screen == ScreenMode::AllMonitors && self.can_be_everywhere(&p));
+        if all && !window.is_some_and(|w| w.is_fullscreen()) {
+            return self.go_everywhere(key, self.place_in_main(key));
+        }
         if self.has_tab_in_main(key) {
-            let page = self.tabs.borrow().get(key).map(|t| t.page.clone());
-            return self.detach(key, true, page.map(|p| self.tab_view.page_position(&p)));
+            return self.detach(key, true, self.place_in_main(key));
         }
         if let Some(window) = self.tab_window(key).and_downcast::<gtk::Window>() {
             if window.is_fullscreen() {

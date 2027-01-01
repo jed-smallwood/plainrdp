@@ -6,6 +6,7 @@
 mod fill;
 mod keys;
 mod overview;
+mod spread;
 mod tabs;
 
 use std::cell::{Cell, RefCell};
@@ -65,6 +66,8 @@ pub struct Window {
     next_tab_id: Cell<u64>,
     /// Sessions drawn in their tabs, by key.
     embedded: RefCell<HashMap<String, Rc<Embedded>>>,
+    /// Runs while monitors settle (see spread.rs).
+    monitors_timer: RefCell<Option<glib::SourceId>>,
     /// The tab whose menu is open.
     menu_page: RefCell<Option<adw::TabPage>>,
     /// The session that last put something on the clipboard.
@@ -279,6 +282,7 @@ impl Window {
             tabs: RefCell::new(HashMap::new()),
             next_tab_id: Cell::new(0),
             embedded: RefCell::new(HashMap::new()),
+            monitors_timer: RefCell::new(None),
             menu_page: RefCell::new(None),
             clip_owner: RefCell::new(None),
             overview,
@@ -289,6 +293,7 @@ impl Window {
         this.setup_view(&main_view, &tab_actions);
         this.setup_tab_bar();
         this.setup_clipboard();
+        this.setup_monitors();
         this.setup_actions(app);
         this.update_background_actions();
         this.setup_list();

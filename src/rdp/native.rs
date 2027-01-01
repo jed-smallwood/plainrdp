@@ -2,6 +2,8 @@
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
+use super::ipc::Display;
+
 #[repr(C)]
 pub struct PrContext {
     _private: [u8; 0],
@@ -50,6 +52,30 @@ pub struct PrCallbacks {
     pub remote_files: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
 }
 
+/// PrDisplay.
+#[repr(C)]
+pub struct PrDisplay {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: u32,
+    primary: i32,
+}
+
+impl From<&Display> for PrDisplay {
+    fn from(d: &Display) -> Self {
+        Self {
+            x: d.x,
+            y: d.y,
+            width: d.width,
+            height: d.height,
+            scale: d.scale,
+            primary: d.primary as i32,
+        }
+    }
+}
+
 unsafe extern "C" {
     /// From libfreerdp itself, so it names the library actually loaded.
     pub fn freerdp_get_version_string() -> *const c_char;
@@ -61,6 +87,7 @@ unsafe extern "C" {
     pub fn pr_free(pc: *mut PrContext);
     pub fn pr_wake(pc: *mut PrContext);
     pub fn pr_stop(pc: *mut PrContext);
+    pub fn pr_start_on(pc: *mut PrContext, displays: *const PrDisplay, count: usize) -> c_int;
     pub fn pr_run(pc: *mut PrContext) -> u32;
     pub fn pr_error_info(pc: *mut PrContext) -> u32;
     pub fn pr_error_name(code: u32) -> *const c_char;
@@ -69,7 +96,7 @@ unsafe extern "C" {
     pub fn pr_sync_locks(pc: *mut PrContext, flags: u32);
     pub fn pr_mouse(pc: *mut PrContext, flags: u16, x: u16, y: u16);
     pub fn pr_mouse_ext(pc: *mut PrContext, flags: u16, x: u16, y: u16);
-    pub fn pr_resize(pc: *mut PrContext, width: u32, height: u32, scale: u32);
+    pub fn pr_lay_out(pc: *mut PrContext, displays: *const PrDisplay, count: usize);
     /// Text, a PNG and a text/uri-list of files: each may be null.
     pub fn pr_set_local_clipboard(pc: *mut PrContext, utf8: *const c_char, png: *const u8, png_len: usize, uri_list: *const c_char);
     /// Types text as key presses, then Return if asked. All or nothing:

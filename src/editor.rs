@@ -230,15 +230,15 @@ pub fn open(
     let update_size_rows = {
         let (in_tab, mode, size, width, height, bar) =
             (in_tab.clone(), mode.clone(), size.clone(), width.clone(), height.clone(), bar.clone());
+        let dynamic = dynamic.clone();
         move || {
-            // Spanning all monitors needs FreeRDP's own window.
-            let all_monitors = mode.selected() == 2;
-            in_tab.set_sensitive(!all_monitors);
-            let tab = in_tab.is_active() && !all_monitors;
-            // A tab is sized like a window, in any mode.
-            let windowed = tab || mode.selected() == 0;
+            let tab = in_tab.is_active();
+            // A tab is sized like a window, unless it's to fill every monitor.
+            let windowed = mode.selected() == 0 || tab && mode.selected() == 1;
             let custom = size.selected() == custom_index;
             size.set_visible(windowed);
+            // On all monitors, a tab always matches them.
+            dynamic.set_sensitive(!(tab && mode.selected() == 2));
             width.set_visible(windowed && custom);
             height.set_visible(windowed && custom);
             bar.set_visible(!tab);
@@ -252,7 +252,7 @@ pub fn open(
     size.connect_selected_notify(move |_| update_size_rows());
     let display = page(&[group(
         "Display",
-        "In a tab, Full Screen opens the session in a window of its own, full screen. Ctrl+Alt+Enter leaves or enters full screen (Right Shift+Enter in FreeRDP's SDL window). The connection bar needs FreeRDP's X11 window.",
+        "In a tab, Full Screen opens the session in a window of its own, full screen, or one on each monitor. Ctrl+Alt+Enter leaves or enters full screen (Right Shift+Enter in FreeRDP's SDL window). The connection bar needs FreeRDP's X11 window.",
         &[
             in_tab.upcast_ref(),
             mode.upcast_ref(),

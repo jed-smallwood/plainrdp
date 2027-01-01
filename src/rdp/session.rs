@@ -12,8 +12,9 @@ use base64::Engine;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use super::ipc::{FromHelper, ToHelper};
+use super::ipc::{Display, FromHelper, ToHelper};
 use super::view::RdpView;
+use crate::displays::{self, Area, Screen};
 
 /// Largest frame side accepted from a helper.
 const MAX_FRAME_SIDE: u32 = 16384;
@@ -132,11 +133,19 @@ impl Mapping {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// The frame as a texture, copied so the helper can go on drawing.
-    fn texture(&self) -> gdk::Texture {
+    /// The frame as a texture, and parts of it, which share one copy so that
+    /// the helper can go on drawing.
+    fn textures(&self, parts: &[Area]) -> (gdk::Texture, Vec<gdk::Texture>) {
         let bytes = glib::Bytes::from(self.bytes());
-        gdk::MemoryTexture::new(self.width as i32, self.height as i32, gdk::MemoryFormat::B8g8r8x8, &bytes, self.stride as usize)
-            .upcast()
+        let stride = self.stride as usize;
+        let texture = |area: &Area| {
+            let start = area.y as usize * stride + area.x as usize * 4;
+            let end = start + (area.height as usize - 1) * stride + area.width as usize * 4;
+            let bytes = glib::Bytes::from_bytes(&bytes, start..end);
+            gdk::MemoryTexture::new(area.width as i32, area.height as i32, gdk::MemoryFormat::B8g8r8x8, &bytes, stride).upcast()
+        };
+        let whole = Area { width: self.width, height: self.height, ..Default::default() };
+        (texture(&whole), parts.iter().map(texture).collect())
     }
 
     /// Whether the frame is one flat colour, judged from a 32 x 32 grid of
@@ -199,6 +208,29 @@ pub struct Sizing {
     pub dynamic: bool,
 }
 
+/// A monitor that shows a part of the desktop, and the view that does.
+pub struct Place {
+    pub monitor: gdk::Monitor,
+    pub view: RdpView,
+}
+
+/// What a desktop on these monitors is to be like. The first is the primary
+/// one. A view that fills its monitor knows best how big it is.
+pub fn lay_out(monitors: &[(gdk::Monitor, Option<&RdpView>)]) -> Vec<Display> {
+    let screens: Vec<Screen> = monitors
+        .iter()
+        .map(|(monitor, view)| {
+            let g = monitor.geometry();
+            let scale = monitor.scale();
+            let filled = view.filter(|v| v.is_mapped() && (v.width(), v.height()) == (g.width(), g.height()));
+            let scale = filled.and_then(|v| v.native()?.surface()).map_or(scale, |s| s.scale());
+            let (width, height) = (g.width() as f64, g.height() as f64);
+            Screen { x: g.x() as f64, y: g.y() as f64, width, height, pixels: (width * scale, height * scale), scale }
+        })
+        .collect();
+    displays::arrange(&screens)
+}
+
 pub struct Embedded {
     process: gio::Subprocess,
     pid: u32,
@@ -206,6 +238,8 @@ pub struct Embedded {
     pub view: RdpView,
     mapping: RefCell<Option<Mapping>>,
     cursors: RefCell<HashMap<u64, gdk::Cursor>>,
+    /// The one in use; None is the usual arrow.
+    cursor: RefCell<Option<gdk::Cursor>>,
     connected: Cell<bool>,
     ended: Cell<bool>,
     exited: Rc<Cell<bool>>,
@@ -216,6 +250,10 @@ pub struct Embedded {
     resize_generation: Cell<u64>,
     /// The desktop size last asked for or drawn.
     remote: Cell<(u32, u32)>,
+    /// The monitors it's on, if that's all of them; the first is `view`'s.
+    places: RefCell<Vec<Place>>,
+    /// The displays last asked for.
+    asked: RefCell<Vec<Display>>,
     scroll: Cell<(f64, f64)>,
     /// Where the pointer last was over the view: scroll events say nowhere.
     pointer: Cell<(f64, f64)>,
@@ -233,7 +271,8 @@ pub struct Embedded {
 impl Embedded {
     /// Starts a helper (`plainrdp --session`) with these FreeRDP arguments.
     /// Its own output goes to `log`.
-    pub fn start(args: Vec<String>, log: &Path, sizing: Sizing, on_event: impl Fn(Event) + 'static) -> Result<Rc<Self>, String> {
+    /// Names the displays it starts on, if that's more than the tab.
+    pub fn start(args: Vec<String>, displays: Vec<Display>, log: &Path, sizing: Sizing, on_event: impl Fn(Event) + 'static) -> Result<Rc<Self>, String> {
         let exe = std::env::current_exe().map_err(|e| format!("Couldn't find PlainRDP itself: {e}"))?;
         create_private(log).map_err(|e| format!("Couldn't create the session log {}: {e}", log.display()))?;
         let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_PIPE);
@@ -250,6 +289,7 @@ impl Embedded {
             view: RdpView::default(),
             mapping: RefCell::new(None),
             cursors: RefCell::new(HashMap::new()),
+            cursor: RefCell::new(None),
             connected: Cell::new(false),
             ended: Cell::new(false),
             exited: Rc::new(Cell::new(false)),
@@ -258,6 +298,8 @@ impl Embedded {
             stale: Cell::new(false),
             resize_generation: Cell::new(0),
             remote: Cell::new((0, 0)),
+            places: RefCell::default(),
+            asked: RefCell::new(displays.clone()),
             scroll: Cell::new((0.0, 0.0)),
             pointer: Cell::new((0.0, 0.0)),
             sizing,
@@ -268,11 +310,11 @@ impl Embedded {
             last_thumb: Cell::new(None),
             thumb_pending: Cell::new(false),
         });
-        this.send(&ToHelper::Start { args });
+        this.send(&ToHelper::Start { args, displays });
         let exited = this.exited.clone();
         process.wait_async(gio::Cancellable::NONE, move |_| exited.set(true));
         this.read_messages();
-        this.attach_input();
+        this.attach_input(&this.view);
         Ok(this)
     }
 
@@ -366,7 +408,10 @@ impl Embedded {
                     1 => None,
                     id => self.cursors.borrow().get(&id).cloned(),
                 };
-                self.view.set_cursor(cursor.as_ref());
+                for view in self.views() {
+                    view.set_cursor(cursor.as_ref());
+                }
+                *self.cursor.borrow_mut() = cursor;
             }
             FromHelper::Cert { host, port, common_name, issuer, fingerprint, changed, old_fingerprint, mismatch, gateway, .. } => {
                 (self.on_event)(Event::Cert { host, port, common_name, issuer, fingerprint, changed, old_fingerprint, mismatch, gateway })
@@ -405,7 +450,7 @@ impl Embedded {
     }
 
     fn draw(self: &Rc<Self>) {
-        let view = self.view.is_mapped();
+        let view = self.views().iter().any(|v| v.is_mapped());
         // Thumbnails needn't show every frame.
         let thumb = self.thumb.upgrade().filter(|t| t.is_mapped());
         let thumb_due = thumb.is_some() && self.last_thumb.get().is_none_or(|t| t.elapsed() >= THUMB_INTERVAL);
@@ -423,8 +468,16 @@ impl Embedded {
             return;
         }
         self.stale.set(false);
-        let Some(texture) = self.mapping.borrow().as_ref().map(Mapping::texture) else { return };
-        if view {
+        let parts = self.parts();
+        let Some((texture, pieces)) = self.mapping.borrow().as_ref().map(|m| m.textures(&parts)) else { return };
+        if !self.places.borrow().is_empty() {
+            // Until the computer has changed the desktop, or if it doesn't,
+            // all of it is in the first.
+            self.view.set_texture(Some(pieces.first().unwrap_or(&texture).clone()));
+            for (i, place) in self.places.borrow().iter().enumerate().skip(1) {
+                place.view.set_texture(pieces.get(i).cloned());
+            }
+        } else if view {
             self.view.set_texture(Some(texture.clone()));
         } else {
             // Kept for when the view is shown again.
@@ -439,7 +492,7 @@ impl Embedded {
     /// Shows the session in `thumb` too, for the Overview, a few times a
     /// second while it's on screen.
     pub fn set_thumbnail(self: &Rc<Self>, thumb: &RdpView) {
-        thumb.set_texture(self.view.texture());
+        thumb.set_texture(self.mapping.borrow().as_ref().map(|m| m.textures(&[]).0));
         self.thumb.set(Some(thumb));
         self.last_thumb.set(None);
         let weak = Rc::downgrade(self);
@@ -478,14 +531,19 @@ impl Embedded {
 
     // -- Size ------------------------------------------------------------------
 
-    /// The view's size in device pixels and its scale in percent.
-    fn wanted_size(&self) -> Option<(u32, u32, u32)> {
+    /// The view's size in device pixels and its scale in percent, or all
+    /// monitors.
+    fn wanted(&self) -> Option<Vec<Display>> {
+        let places = self.places.borrow();
+        if !places.is_empty() {
+            return Some(lay_out(&places.iter().map(|p| (p.monitor.clone(), Some(&p.view))).collect::<Vec<_>>()));
+        }
         let scale = self.view.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale());
         let (w, h) = (self.view.width() as f64 * scale, self.view.height() as f64 * scale);
         if w < 200.0 || h < 200.0 {
             return None;
         }
-        Some(((w as u32) & !1, h as u32, (scale * 100.0).round().clamp(100.0, 500.0) as u32))
+        Some(vec![displays::display((w.floor(), h.floor()), scale)])
     }
 
     fn schedule_resize(self: &Rc<Self>) {
@@ -497,13 +555,78 @@ impl Embedded {
             if this.resize_generation.get() != generation || !this.connected.get() || !this.sizing.dynamic {
                 return;
             }
-            if let Some((width, height, scale)) = this.wanted_size()
-                && this.remote.get() != (width, height)
-            {
-                this.remote.set((width, height));
-                this.send(&ToHelper::Resize { width, height, scale });
+            let Some(displays) = this.wanted() else { return };
+            let size = displays::size(&displays);
+            // One display is as asked for if the desktop has its size.
+            let several = displays.len() > 1 || this.asked.borrow().len() > 1;
+            if this.remote.get() != size || several && *this.asked.borrow() != displays {
+                this.remote.set(size);
+                *this.asked.borrow_mut() = displays.clone();
+                this.send(&ToHelper::LayOut { displays });
+                // The parts may be others of the same desktop.
+                this.queue_redraw();
             }
         });
+    }
+
+    // -- All monitors ----------------------------------------------------------
+
+    fn views(&self) -> Vec<RdpView> {
+        let others = self.places.borrow().iter().skip(1).map(|p| p.view.clone()).collect::<Vec<_>>();
+        std::iter::once(self.view.clone()).chain(others).collect()
+    }
+
+    /// Another view of the session, for `set_places`.
+    pub fn add_view(self: &Rc<Self>) -> RdpView {
+        let view = RdpView::default();
+        self.attach_input(&view);
+        view.set_cursor(self.cursor.borrow().as_ref());
+        view
+    }
+
+    /// Spreads the desktop over monitors, or with none, puts it back in the
+    /// one view. The first has to be `view`.
+    pub fn set_places(self: &Rc<Self>, places: Vec<Place>) {
+        if places.is_empty() && self.places.borrow().is_empty() {
+            return;
+        }
+        *self.places.borrow_mut() = places;
+        self.queue_redraw();
+        self.schedule_resize();
+    }
+
+    /// The part of the desktop that each place shows; none if the desktop
+    /// isn't as asked for (yet).
+    fn parts(&self) -> Vec<Area> {
+        let (places, asked) = (self.places.borrow(), self.asked.borrow());
+        let size = self.mapping.borrow().as_ref().map(|m| (m.width, m.height));
+        if places.len() < 2 || places.len() != asked.len() || size != Some(displays::size(&asked)) {
+            return Vec::new();
+        }
+        displays::parts(&asked)
+    }
+
+    /// A point in one of the views as a desktop pixel. While a button is
+    /// down, the pointer can be on another monitor than that view's.
+    fn to_remote(&self, view: &RdpView, x: f64, y: f64) -> Option<(u16, u16)> {
+        let parts = self.parts();
+        let places = self.places.borrow();
+        let Some(here) = places.iter().position(|p| &p.view == view).filter(|i| *i < parts.len()) else {
+            return view.to_remote(x, y);
+        };
+        let g = places[here].monitor.geometry();
+        let (gx, gy) = (g.x() as f64 + x, g.y() as f64 + y);
+        let inside = |p: &Place| {
+            let g = p.monitor.geometry();
+            let (x, y) = (gx - g.x() as f64, gy - g.y() as f64);
+            x >= 0.0 && y >= 0.0 && x < g.width() as f64 && y < g.height() as f64
+        };
+        let there = places.iter().position(inside).unwrap_or(here);
+        let g = places[there].monitor.geometry();
+        let (x, y) = places[there].view.to_remote(gx - g.x() as f64, gy - g.y() as f64)?;
+        let part = parts[there];
+        let add = |v: u16, start: u32| (v as u32 + start).min(u16::MAX as u32) as u16;
+        Some((add(x, part.x), add(y, part.y)))
     }
 
     // -- Input -----------------------------------------------------------------
@@ -549,17 +672,17 @@ impl Embedded {
         self.send(&ToHelper::SyncLocks { flags });
     }
 
-    fn mouse(&self, flags: u16, x: f64, y: f64, ext: bool) {
+    fn mouse(&self, view: &RdpView, flags: u16, x: f64, y: f64, ext: bool) {
         if !self.connected.get() {
             return;
         }
-        if let Some((x, y)) = self.view.to_remote(x, y) {
+        if let Some((x, y)) = self.to_remote(view, x, y) {
             self.send(&ToHelper::Mouse { flags, x, y, ext });
         }
     }
 
     /// Scroll amounts in wheel units (120 a notch), up and right positive.
-    fn scroll(&self, dx: f64, dy: f64, x: f64, y: f64) {
+    fn scroll(&self, view: &RdpView, dx: f64, dy: f64, x: f64, y: f64) {
         let (mut ax, mut ay) = self.scroll.get();
         ax += dx;
         ay += dy;
@@ -567,15 +690,14 @@ impl Embedded {
             while acc.abs() >= 1.0 {
                 let step = acc.abs().min(255.0).floor();
                 let flags = if *acc > 0.0 { base | step as u16 } else { base | PTR_FLAGS_WHEEL_NEGATIVE | ((0x100 - step as u16) & 0xFF) };
-                self.mouse(flags, x, y, false);
+                self.mouse(view, flags, x, y, false);
                 *acc -= step * acc.signum();
             }
         }
         self.scroll.set((ax, ay));
     }
 
-    fn attach_input(self: &Rc<Self>) {
-        let view = &self.view;
+    fn attach_input(self: &Rc<Self>, view: &RdpView) {
 
         let weak = Rc::downgrade(self);
         view.on_resize(move |_, _| {
@@ -631,18 +753,30 @@ impl Embedded {
         });
         let weak = Rc::downgrade(self);
         focus.connect_leave(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.release_all();
+            let Some(this) = weak.upgrade() else { return };
+            if this.places.borrow().is_empty() {
+                return this.release_all();
             }
+            // Keys stay down if the keyboard goes to another of its windows.
+            let weak = Rc::downgrade(&this);
+            glib::idle_add_local_once(move || {
+                if let Some(this) = weak.upgrade()
+                    && !this.views().iter().any(|v| v.has_focus())
+                {
+                    this.release_all();
+                }
+            });
         });
         view.add_controller(focus);
 
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(self);
-        motion.connect_motion(move |_, x, y| {
-            if let Some(this) = weak.upgrade() {
+        motion.connect_motion(move |motion, x, y| {
+            if let Some(this) = weak.upgrade()
+                && let Some(view) = motion.widget().and_downcast::<RdpView>()
+            {
                 this.pointer.set((x, y));
-                this.mouse(PTR_FLAGS_MOVE, x, y, false);
+                this.mouse(&view, PTR_FLAGS_MOVE, x, y, false);
             }
         });
         view.add_controller(motion);
@@ -652,11 +786,13 @@ impl Embedded {
         let buttons = gtk::EventControllerLegacy::new();
         let weak = Rc::downgrade(self);
         buttons.connect_event(move |controller, event| {
-            let Some(this) = weak.upgrade() else { return glib::Propagation::Proceed };
+            let (Some(this), Some(view)) = (weak.upgrade(), controller.widget().and_downcast::<RdpView>()) else {
+                return glib::Propagation::Proceed;
+            };
             let down = match event.event_type() {
                 gdk::EventType::ButtonPress => true,
                 gdk::EventType::ButtonRelease => false,
-                gdk::EventType::Scroll => return this.on_scroll(controller, event),
+                gdk::EventType::Scroll => return this.on_scroll(&view, controller, event),
                 _ => return glib::Propagation::Proceed,
             };
             let Some(button) = event.downcast_ref::<gdk::ButtonEvent>().map(|b| b.button()) else {
@@ -664,16 +800,16 @@ impl Embedded {
             };
             let Some((x, y)) = widget_point(controller, event) else { return glib::Propagation::Proceed };
             if down {
-                this.view.grab_focus();
+                view.grab_focus();
             }
             let press = if down { PTR_FLAGS_DOWN } else { 0 };
             let xpress = if down { PTR_XFLAGS_DOWN } else { 0 };
             match button {
-                1 => this.mouse(PTR_FLAGS_BUTTON1 | press, x, y, false),
-                2 => this.mouse(PTR_FLAGS_BUTTON3 | press, x, y, false),
-                3 => this.mouse(PTR_FLAGS_BUTTON2 | press, x, y, false),
-                8 => this.mouse(PTR_XFLAGS_BUTTON1 | xpress, x, y, true),
-                9 => this.mouse(PTR_XFLAGS_BUTTON2 | xpress, x, y, true),
+                1 => this.mouse(&view, PTR_FLAGS_BUTTON1 | press, x, y, false),
+                2 => this.mouse(&view, PTR_FLAGS_BUTTON3 | press, x, y, false),
+                3 => this.mouse(&view, PTR_FLAGS_BUTTON2 | press, x, y, false),
+                8 => this.mouse(&view, PTR_XFLAGS_BUTTON1 | xpress, x, y, true),
+                9 => this.mouse(&view, PTR_XFLAGS_BUTTON2 | xpress, x, y, true),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -681,7 +817,7 @@ impl Embedded {
         view.add_controller(buttons);
     }
 
-    fn on_scroll(&self, controller: &gtk::EventControllerLegacy, event: &gdk::Event) -> glib::Propagation {
+    fn on_scroll(&self, view: &RdpView, controller: &gtk::EventControllerLegacy, event: &gdk::Event) -> glib::Propagation {
         let Some(scroll) = event.downcast_ref::<gdk::ScrollEvent>() else { return glib::Propagation::Proceed };
         // GTK's scroll events carry no position: it's where the pointer is.
         let (x, y) = widget_point(controller, event).unwrap_or_else(|| self.pointer.get());
@@ -697,7 +833,7 @@ impl Embedded {
                 (dx * factor, -dy * factor)
             }
         };
-        self.scroll(dx, dy, x, y);
+        self.scroll(view, dx, dy, x, y);
         glib::Propagation::Stop
     }
 }
