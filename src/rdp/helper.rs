@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 
-use super::ipc::{FromHelper, ToHelper};
+use super::ipc::{Display, FromHelper, ToHelper};
 use super::native::{self, PrCallbacks, PrContext};
 
 enum Reply {
@@ -293,9 +293,9 @@ unsafe extern "C" fn cb_poll(user: *mut c_void) {
                 ToHelper::SyncLocks { flags } => native::pr_sync_locks(pc, flags),
                 ToHelper::Mouse { flags, x, y, ext: false } => native::pr_mouse(pc, flags, x, y),
                 ToHelper::Mouse { flags, x, y, ext: true } => native::pr_mouse_ext(pc, flags, x, y),
-                ToHelper::Resize { width, height, scale } => {
-                    eprintln!("plainrdp: asking for a {width}x{height} desktop (scale {scale}%)");
-                    native::pr_resize(pc, width, height, scale)
+                ToHelper::LayOut { displays } => {
+                    let displays = for_native(&displays);
+                    native::pr_lay_out(pc, displays.as_ptr(), displays.len())
                 }
                 ToHelper::Clipboard { text, png, files } => {
                     let text = text.map(|t| native::cstr(&t));
@@ -364,6 +364,10 @@ fn count_uris(list: &str) -> usize {
 
 unsafe extern "C" fn cb_connected(user: *mut c_void) {
     unsafe { helper(user) }.send(&FromHelper::Connected);
+}
+
+fn for_native(displays: &[Display]) -> Vec<native::PrDisplay> {
+    displays.iter().map(native::PrDisplay::from).collect()
 }
 
 /// Reads app messages after Start: replies go to the waiting callback,
@@ -444,8 +448,8 @@ pub fn main() -> ! {
 
     let mut stdin = BufReader::new(std::io::stdin());
     let mut first = String::new();
-    let args = match stdin.read_line(&mut first).ok().and_then(|_| serde_json::from_str::<ToHelper>(&first).ok()) {
-        Some(ToHelper::Start { args }) => args,
+    let (args, displays) = match stdin.read_line(&mut first).ok().and_then(|_| serde_json::from_str::<ToHelper>(&first).ok()) {
+        Some(ToHelper::Start { args, displays }) => (args, displays),
         _ => {
             eprintln!("plainrdp: expected a Start message");
             std::process::exit(2);
@@ -487,6 +491,12 @@ pub fn main() -> ! {
     if pc.is_null() {
         helper.send(&FromHelper::BadArgs);
         std::process::exit(2);
+    }
+    if displays.len() > 1 {
+        let displays = for_native(&displays);
+        if unsafe { native::pr_start_on(pc, displays.as_ptr(), displays.len()) } == 0 {
+            eprintln!("plainrdp: FreeRDP refused these displays");
+        }
     }
     shared.pc.store(pc, Ordering::Release);
     // FreeRDP knows its name (which its folders carry) once pc is made.

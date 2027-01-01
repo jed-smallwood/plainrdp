@@ -110,9 +110,10 @@ pub fn build_args(
     }
 
     match p.screen {
-        // A tab is sized like a window, whatever the mode.
+        // A tab is sized like a window, whatever the mode. All monitors are
+        // asked for when it starts (see window/spread.rs).
         _ if kind == Kind::Embedded => {
-            let (w, h) = p.size.unwrap_or(auto_size);
+            let (w, h) = p.size.filter(|_| p.screen != ScreenMode::AllMonitors).unwrap_or(auto_size);
             args.push(format!("/size:{}x{}", w.max(200) & !1, h.max(200)));
         }
         ScreenMode::Window => {
@@ -130,9 +131,8 @@ pub fn build_args(
     // session ("monitor layout PDU before ... capabilities"). Without
     // dynamic resolution it doesn't send it.
     let sdl_multimon = kind == Kind::Sdl && p.screen == ScreenMode::AllMonitors;
-    // A tab of a fixed size keeps it.
-    let fixed_tab = kind == Kind::Embedded && p.size.is_some();
-    if p.dynamic_resolution && !sdl_multimon && !fixed_tab {
+    let dynamic = if kind == Kind::Embedded { p.follows_tab() } else { p.dynamic_resolution && !sdl_multimon };
+    if dynamic {
         args.push("+dynamic-resolution".into());
     }
     if p.connection_bar && kind == Kind::X11 {
@@ -601,7 +601,10 @@ mod tests {
         assert!(args.contains(&"/size:1280x801".to_string()), "{args:?}");
         assert!(args.contains(&"+dynamic-resolution".to_string()));
         assert!(!args.iter().any(|a| a == "/f" || a == "/multimon" || a.starts_with("/floatbar") || a.starts_with("/cert")));
-        let fixed = Profile { size: Some((1024, 768)), ..p };
+        let all = Profile { size: Some((1024, 768)), dynamic_resolution: false, ..p.clone() };
+        let args = build_args(&all, Kind::Embedded, None, (1280, 800)).unwrap();
+        assert!(args.contains(&"/size:1280x800".to_string()) && args.contains(&"+dynamic-resolution".to_string()), "{args:?}");
+        let fixed = Profile { size: Some((1024, 768)), screen: ScreenMode::Window, ..p };
         let args = build_args(&fixed, Kind::Embedded, None, (1, 1)).unwrap();
         assert!(args.contains(&"/size:1024x768".to_string()));
         assert!(!args.contains(&"+dynamic-resolution".to_string()));

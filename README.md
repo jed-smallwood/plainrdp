@@ -36,6 +36,10 @@ It connects to Windows PCs, GNOME Remote Desktop and other RDP servers.
   the rest of the window and follows its size. Drag a tab out to put it on
   another monitor, and close its window to put it back. **Ctrl+Alt+Enter** makes
   any session full screen, and returns it to where it was.
+- **Use all your monitors.** Pick **Full Screen on All Monitors** for a
+  connection, or **Use All Monitors** in a tab's menu, and the remote desktop
+  gets a real display for each of yours, at its own size and scale. Plug one in
+  or take one away, and it follows.
 - **Every computer has a face.** Give each connection a picture, or initials on
   one of eight colours. The colour follows it to its tab and the Overview.
 - **Just type a name.** Quick Connect takes a name or address and Enter. No form
@@ -137,9 +141,9 @@ Inside a session, every key goes to the remote computer, except:
 
 ## Sessions in FreeRDP's own window
 
-Most sessions open in tabs. Two kinds run in a separate FreeRDP window instead:
-connections that span all monitors, and those with **Open in a Tab** turned
-off. They keep running if you close PlainRDP's window.
+Sessions open in tabs. Connections with **Open in a Tab** turned off run in a
+separate FreeRDP window instead. They keep running if you close PlainRDP's
+window.
 
 FreeRDP has two Linux clients, chosen per connection under **Advanced →
 Client**:

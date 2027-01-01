@@ -5,19 +5,37 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A place for the desktop, in pixels. The primary one is at 0, 0. The scale
+/// is in percent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Display {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: u32,
+    pub primary: bool,
+}
+
 /// App → helper.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum ToHelper {
     /// First message: FreeRDP arguments (without argv[0]).
-    Start { args: Vec<String> },
+    Start {
+        args: Vec<String>,
+        /// What the desktop is on, if that's several monitors.
+        #[serde(default)]
+        displays: Vec<Display>,
+    },
     /// XKB keycode (evdev + 8), as GDK reports it.
     Key { code: u16, down: bool, repeat: bool },
     /// Caps Lock etc. (RDP `KBD_SYNC_*` flags).
     SyncLocks { flags: u32 },
     /// RDP pointer flags and desktop coordinates. `ext` for buttons 4/5.
     Mouse { flags: u16, x: u16, y: u16, ext: bool },
-    Resize { width: u32, height: u32, scale: u32 },
+    /// The displays that the desktop is to be on. A tab is one too.
+    LayOut { displays: Vec<Display> },
     /// What the local clipboard holds, to offer the remote session: text,
     /// a picture (base64 PNG) and/or files (a text/uri-list).
     Clipboard {

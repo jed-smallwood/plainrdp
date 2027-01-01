@@ -1,5 +1,6 @@
 mod avatar;
 mod credentials;
+mod displays;
 mod editor;
 mod freerdp;
 mod managers;

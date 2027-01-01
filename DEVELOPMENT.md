@@ -22,6 +22,8 @@ make icon SRC=img.png  # regenerate the 48 px and larger icons from a square ima
 | `src/window/mod.rs` | Main window (sidebar, connection page), connecting   |
 | `src/window/tabs.rs`| Session tabs, windows of their own, cert/sign-in,    |
 |                     | typing desktop logins                                |
+| `src/window/spread.rs` | A session on all monitors: a window on each     |
+| `src/displays.rs`   | What a desktop on several monitors is asked to be    |
 | `src/window/overview.rs` | The Overview: a grid of live session pictures   |
 | `src/window/fill.rs`| Lets the tabs fill the title bar                     |
 | `src/rdp/session.rs`| An embedded session: helper process, input, frames   |

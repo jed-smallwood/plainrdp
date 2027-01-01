@@ -250,9 +250,15 @@ impl Profile {
     }
 
     /// Whether the session opens in a tab (PlainRDP draws it) rather than
-    /// in FreeRDP's own window. Spanning all monitors needs FreeRDP's.
+    /// in FreeRDP's own window.
     pub fn opens_in_tab(&self) -> bool {
-        !self.separate_window && self.screen != ScreenMode::AllMonitors
+        !self.separate_window
+    }
+
+    /// Whether the desktop in a tab changes size with it. On all monitors, it
+    /// always does.
+    pub fn follows_tab(&self) -> bool {
+        self.screen == ScreenMode::AllMonitors || self.dynamic_resolution && self.size.is_none()
     }
 
     /// Path of the avatar picture, if there is one.
@@ -770,7 +776,7 @@ mod tests {
         let separate = Profile { separate_window: true, ..Default::default() };
         assert!(!separate.opens_in_tab());
         assert!(Profile::parse(&separate.to_rdp()).separate_window);
-        assert!(!Profile { screen: ScreenMode::AllMonitors, ..Default::default() }.opens_in_tab());
+        assert!(Profile { screen: ScreenMode::AllMonitors, ..Default::default() }.opens_in_tab());
     }
 
     #[test]
