@@ -70,6 +70,8 @@ pub enum Event {
     },
     /// FreeRDP's error and the server's reason, by name.
     Ended {
+        /// Whether it had connected, rather than never getting that far.
+        connected: bool,
         error: String,
         info: String,
     },
@@ -377,8 +379,8 @@ impl Embedded {
             FromHelper::TypeRefused { count } => (self.on_event)(Event::TypeRefused { count }),
             FromHelper::Ended { error, info } => {
                 if !self.ended.replace(true) {
-                    self.connected.set(false);
-                    (self.on_event)(Event::Ended { error, info });
+                    let connected = self.connected.replace(false);
+                    (self.on_event)(Event::Ended { connected, error, info });
                 }
             }
             FromHelper::BadArgs => {
