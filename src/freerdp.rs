@@ -346,8 +346,9 @@ fn server_going_away(reason: &str) -> Option<&'static str> {
 
 /// Maps how an embedded session ended to an Ending. `error_name` is FreeRDP's last error (e.g.
 /// "ERRCONNECT_LOGON_FAILURE"), `info_name` the server's disconnect reason
-/// (e.g. "ERRINFO_LOGOFF_BY_USER"), `log` the session log.
-pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str) -> Ending {
+/// (e.g. "ERRINFO_LOGOFF_BY_USER"), `log` the session log,
+/// and `connected` whether it had connected before it ended.
+pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str, connected: bool) -> Ending {
     let has = |needles: &[&str]| needles.iter().any(|n| error_name.contains(n));
     let notice = |s: &str| Ending::Notice(s.to_string());
     let err = |title: &str, message: String, auth: bool| error(title, message, auth, log);
@@ -386,6 +387,13 @@ pub fn classify_names(error_name: &str, info_name: &str, log: &str, host: &str) 
         return err("Secure Connection Failed", format!("Couldn't set up an encrypted connection to {host}."), false);
     }
     if has(&["CONNECT_TRANSPORT_FAILED", "CONNECT_FAILED", "CONNECT_CANCELLED_BY_SERVER", "POST_CONNECT_FAILED_NO_SERVER", "CONNECT_TIMEOUT"]) {
+        if connected {
+            return err(
+                "Connection Lost",
+                format!("The connection to {host} dropped. Check your network, and that the computer is still turned on."),
+                false,
+            );
+        }
         return err(
             "Couldn't Connect",
             format!("{host} didn't respond. Make sure it's turned on, Remote Desktop is enabled, and the address is correct."),
@@ -609,10 +617,12 @@ mod tests {
 
     #[test]
     fn classifies_embedded_endings() {
-        let c = |e: &str, i: &str| classify_names(e, i, "", "h");
+        let c = |e: &str, i: &str| classify_names(e, i, "", "h", false);
         assert!(matches!(c("ERRCONNECT_LOGON_FAILURE", ""), Ending::Error { auth: true, .. }));
         assert!(matches!(c("ERRCONNECT_DNS_NAME_NOT_FOUND", ""), Ending::Error { ref title, .. } if title == "Computer Not Found"));
         assert!(matches!(c("ERRCONNECT_CONNECT_FAILED", ""), Ending::Error { ref title, .. } if title == "Couldn't Connect"));
+        let dropped = classify_names("ERRCONNECT_CONNECT_TRANSPORT_FAILED", "", "", "h", true);
+        assert!(matches!(dropped, Ending::Error { ref title, .. } if title == "Connection Lost"));
         assert!(matches!(c("ERRCONNECT_SUCCESS", "ERRINFO_SUCCESS"), Ending::Normal));
         assert!(matches!(c("", "ERRINFO_LOGOFF_BY_USER"), Ending::Notice(_)));
         assert!(matches!(c("", "ERRINFO_IDLE_TIMEOUT"), Ending::Notice(_)));
@@ -622,7 +632,7 @@ mod tests {
     /// FreeRDP gives the server's reason as its own error.
     #[test]
     fn classifies_server_reasons_given_as_errors() {
-        let c = |reason: &str| classify_names(reason, "", "", "h");
+        let c = |reason: &str| classify_names(reason, "", "", "h", true);
         let notice = |reason: &str, text: &str| {
             let ending = c(reason);
             assert!(matches!(ending, Ending::Notice(ref n) if n.contains(text)), "{reason}: {ending:?}");

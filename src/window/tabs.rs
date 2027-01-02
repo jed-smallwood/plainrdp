@@ -108,7 +108,10 @@ impl Window {
                 }
                 return;
             }
-            let Some(key) = view.selected_page().and_then(|p| this.key_of_page(&p)) else { return };
+            let Some(page) = view.selected_page() else { return };
+            let Some(key) = this.key_of_page(&page) else { return };
+            // It has been seen now.
+            page.set_needs_attention(false);
             // Only the main window's choice is the sidebar's.
             if view == &this.tab_view {
                 this.select_key(&key);
@@ -388,6 +391,16 @@ impl Window {
         page.is_some_and(|p| (0..self.tab_view.n_pages()).any(|i| self.tab_view.nth_page(i) == p))
     }
 
+    /// Whether a connection's tab, or its page in the main window, is the
+    /// one its window shows.
+    pub(super) fn is_tab_shown(&self, key: &str) -> bool {
+        if self.selected.borrow().as_deref() == Some(key) && self.has_tab_in_main(key) {
+            return true;
+        }
+        let page = self.tabs.borrow().get(key).map(|t| t.page.clone());
+        page.is_some_and(|p| self.view_of(&p).is_some_and(|v| v != self.tab_view && v.selected_page().as_ref() == Some(&p)))
+    }
+
     /// Shows a connection's tab, in whichever window it is.
     pub(super) fn select_tab(self: &Rc<Self>, key: &str) {
         let Some(page) = self.tabs.borrow().get(key).map(|t| t.page.clone()) else { return };
@@ -437,6 +450,10 @@ impl Window {
         let session = self.embedded.borrow().get(key).cloned();
         let starting = self.tabs.borrow().get(key).is_some_and(|t| t.starting);
         let live = session.as_ref().is_some_and(|s| s.is_connected()) && awaiting.is_none();
+        // Connecting again leaves an earlier error behind.
+        if !self.endings.borrow().contains_key(key) {
+            page.set_needs_attention(false);
+        }
         page.set_loading(starting || session.as_ref().is_some_and(|s| !s.is_connected()) || awaiting.is_some());
         if let Some(s) = &session
             && stack.child_by_name("view").is_none()
@@ -475,6 +492,12 @@ impl Window {
         // With nothing chosen, the Overview.
         let overview = key.is_none();
         let tabs = in_main || overview;
+        // Its tab may be the chosen one already, but only shows now.
+        if in_main
+            && let Some(page) = key.as_deref().and_then(|k| self.tabs.borrow().get(k).map(|t| t.page.clone()))
+        {
+            page.set_needs_attention(false);
+        }
         self.content.set_visible_child_name(if tabs { "tabs" } else { "home" });
         // A connection's page shows: no tab is the one shown.
         if tabs {
@@ -644,9 +667,9 @@ impl Window {
                     ),
                 );
             }
-            Event::Ended { error, info } => {
+            Event::Ended { connected, error, info } => {
                 let log = std::fs::read_to_string(freerdp::log_path(&p.name)).unwrap_or_default();
-                let ending = freerdp::classify_names(&error, &info, &log, &p.host);
+                let ending = freerdp::classify_names(&error, &info, &log, &p.host, connected);
                 self.session_finished(&key, &p, ending);
             }
             Event::BadArgs => self.session_finished(

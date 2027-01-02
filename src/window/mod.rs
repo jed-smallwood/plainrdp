@@ -1098,7 +1098,7 @@ impl Window {
         self.ensure_tab(p);
         self.refresh_tab(&key);
         // An error on a tab out of sight is marked, and a toast offers it.
-        let shown = self.selected.borrow().as_deref() == Some(key.as_str());
+        let shown = self.is_tab_shown(&key);
         self.rebuild_rows();
         if let Some(title) = error_title {
             if let Some(page) = self.tabs.borrow().get(&key).map(|t| t.page.clone()) {
